@@ -528,19 +528,6 @@ namespace input {
    *
    * @param packet Protocol packet being processed.
    */
-  void print(PNV_UNICODE_PACKET packet) {
-    std::string text(packet->text, util::endian::big(packet->header.size) - sizeof(packet->header.magic));
-    BOOST_LOG(debug)
-      << "--begin unicode packet--"sv << std::endl
-      << "text ["sv << text << ']' << std::endl
-      << "--end unicode packet--"sv;
-  }
-
-  /**
-   * @brief Write a debug log representation of the input packet.
-   *
-   * @param packet Protocol packet being processed.
-   */
   void print(PNV_MULTI_CONTROLLER_PACKET packet) {
     // Moonlight spams controller packet even when not necessary
     BOOST_LOG(verbose)
@@ -681,7 +668,7 @@ namespace input {
         print((PNV_KEYBOARD_PACKET) payload);
         break;
       case UTF8_TEXT_EVENT_MAGIC:
-        print((PNV_UNICODE_PACKET) payload);
+        BOOST_LOG(debug) << "Received UTF-8 text input"sv;
         break;
       case MULTI_CONTROLLER_MAGIC_GEN5:
         print((PNV_MULTI_CONTROLLER_PACKET) payload);
