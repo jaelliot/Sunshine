@@ -242,6 +242,17 @@ if(X11_FOUND)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp")
+    if(TARGET X11::xcb)
+        add_compile_definitions(SUNSHINE_BUILD_X11_CLIPBOARD)
+        list(APPEND PLATFORM_LIBRARIES X11::xcb)
+        if(TARGET X11::xcb_xfixes)
+            add_compile_definitions(SUNSHINE_BUILD_X11_CLIPBOARD_OWNERSHIP)
+            list(APPEND PLATFORM_LIBRARIES X11::xcb_xfixes)
+        endif()
+        list(APPEND PLATFORM_TARGET_FILES
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/x11_clipboard.h"
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/x11_clipboard.cpp")
+    endif()
 endif()
 
 # GIO

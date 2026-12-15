@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -19,6 +20,22 @@
 
 namespace input {
   struct input_t;
+
+  constexpr std::uint32_t clipboard_paste_feature = 0x40000000;  ///< RTSP feature flag for native plain-text paste.
+  constexpr std::uint32_t clipboard_ownership_feature = 0x20000000;  ///< RTSP feature flag for ownership-aware paste.
+  constexpr std::uint32_t clipboard_paste_magic = 0x50494c43;  ///< CLIP input packet type in little-endian order.
+  constexpr std::uint32_t clipboard_focus_magic = 0x46494c43;  ///< Record selection ownership before remote input.
+  constexpr std::uint32_t clipboard_paste_current_magic = 0x56494c43;  ///< Paste the current selection without offering text.
+  constexpr std::size_t clipboard_paste_max_bytes = 16 * 1024;  ///< Maximum UTF-8 bytes per clipboard paste.
+
+  /**
+   * @brief Report whether this host advertises native plain-text paste.
+   * @return True for a configured Linux X11 desktop with keyboard injection enabled.
+   */
+  bool native_clipboard_available();
+
+  /** @brief Report whether X11 can track selection changes and paste the current selection. */
+  bool native_clipboard_tracks_ownership();
 
   /**
    * @brief Write a debug log representation of the input packet.
@@ -50,8 +67,12 @@ namespace input {
 
   /**
    * @brief Queue a raw input message for platform passthrough.
+   *
+   * @param input Shared stream input state.
+   * @param input_data Raw input packet.
+   * @param authenticated_clipboard Whether the packet arrived on the verified V2 control stream.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data);
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, bool authenticated_clipboard = false);
 
   /**
    * @brief Initialize global input resources and platform backends.
@@ -131,6 +152,20 @@ namespace input {
      *             delivery to the platform backend.
      */
     void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink);
+
+  #ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+    /**
+     * @brief Replace the active X11 window lookup in keyboard unit tests.
+     * @param focused Unreal focus state, or no value to use the real lookup.
+     */
+    void set_unreal_focus(std::optional<bool> focused);
+
+    /**
+     * @brief Start the synthetic clipboard chord without requiring a graphical session in a unit test.
+     * @param shift Whether the target uses Ctrl+Shift+V.
+     */
+    void press_clipboard_keys(bool shift);
+  #endif
 
     /**
      * @brief Process one client keyboard packet on the calling thread.

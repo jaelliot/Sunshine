@@ -13,19 +13,23 @@ extern "C" {
 #include <bitset>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 // lib includes
 #include <boost/endian/buffers.hpp>
+#include <boost/locale/utf.hpp>
 
 // local includes
 #include "config.h"
@@ -37,6 +41,10 @@ extern "C" {
 #include "thread_pool.h"
 #include "utility.h"
 
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+  #include "platform/linux/x11_clipboard.h"
+#endif
+
 // Win32 WHEEL_DELTA constant
 #ifndef WHEEL_DELTA
 constexpr int WHEEL_DELTA = 120;  ///< Standard Windows wheel delta used to normalize scroll events.
@@ -45,6 +53,26 @@ constexpr int WHEEL_DELTA = 120;  ///< Standard Windows wheel delta used to norm
 using namespace std::literals;
 
 namespace input {
+
+  bool native_clipboard_available() {
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+    const auto *session_type = std::getenv("XDG_SESSION_TYPE");
+    const auto *display = std::getenv("DISPLAY");
+    return config::input.native_clipboard_paste && config::input.keyboard &&
+           (config::video.capture.empty() || config::video.capture == "x11") &&
+           session_type && session_type == "x11"sv && display && *display;
+#else
+    return false;
+#endif
+  }
+
+  bool native_clipboard_tracks_ownership() {
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD_OWNERSHIP
+    return native_clipboard_available() && platf::x11_clipboard::tracks_selection();
+#else
+    return false;
+#endif
+  }
 
   constexpr auto MAX_GAMEPADS = std::min((std::size_t) platf::MAX_GAMEPADS, sizeof(std::int16_t) * 8);  ///< Maximum gamepads representable by the active gamepad mask.
 /**
@@ -64,6 +92,8 @@ namespace input {
   constexpr auto VKEY_CONTROL = 0x11;  ///< Windows virtual-key code for control.
   constexpr auto VKEY_LCONTROL = 0xA2;  ///< Windows virtual-key code for lcontrol.
   constexpr auto VKEY_RCONTROL = 0xA3;  ///< Windows virtual-key code for rcontrol.
+  constexpr auto VKEY_LWIN = 0x5B;  ///< Windows virtual-key code for the left Super key.
+  constexpr auto VKEY_RWIN = 0x5C;  ///< Windows virtual-key code for the right Super key.
   constexpr auto VKEY_MENU = 0x12;  ///< Windows virtual-key code for menu.
   constexpr auto VKEY_LMENU = 0xA4;  ///< Windows virtual-key code for lmenu.
   constexpr auto VKEY_RMENU = 0xA5;  ///< Windows virtual-key code for rmenu.
@@ -123,16 +153,6 @@ namespace input {
   }
 
   /**
-   * @brief Extract the virtual-key code from a packed key-press identifier.
-   *
-   * @param kpid Key-press identifier containing the virtual-key code and flags.
-   * @return Virtual-key code stored in the high byte.
-   */
-  uint16_t vk_from_kpid(key_press_id_t kpid) {
-    return kpid >> 8;
-  }
-
-  /**
    * @brief Extract the modifier flags from a packed key-press identifier.
    *
    * @param kpid Key-press identifier containing the virtual-key code and flags.
@@ -163,7 +183,10 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
-  static std::unordered_map<key_press_id_t, bool> key_press {};
+  static std::unordered_map<key_press_id_t, std::optional<std::uint16_t>> key_press {};  ///< Host key chosen on the client's key-down.
+#if defined(SUNSHINE_BUILD_X11_CLIPBOARD) && defined(SUNSHINE_TESTS)
+  static std::optional<bool> unreal_focus_override;  ///< Test replacement for the active X11 window lookup.
+#endif
   static std::array<std::uint8_t, 5> mouse_press {};
 
   static platf::input_t platf_input;
@@ -298,6 +321,7 @@ namespace input {
 
     std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
+    std::optional<std::uint64_t> clipboard_generation;  ///< Selection generation before the client's prospective paste.
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;  ///< Mouse left button timeout.
 
@@ -670,6 +694,12 @@ namespace input {
       case UTF8_TEXT_EVENT_MAGIC:
         BOOST_LOG(debug) << "Received UTF-8 text input"sv;
         break;
+      case clipboard_paste_magic:
+      case clipboard_paste_current_magic:
+        BOOST_LOG(debug) << "Received native clipboard paste"sv;
+        break;
+      case clipboard_focus_magic:
+        break;
       case MULTI_CONTROLLER_MAGIC_GEN5:
         print((PNV_MULTI_CONTROLLER_PACKET) payload);
         break;
@@ -938,6 +968,48 @@ namespace input {
   }
 
   /**
+   * @brief Resolve a host key when it is first pressed.
+   *
+   * The Mac profile maps physical Control to Super. Unreal on Linux ignores Super
+   * for editor commands, so retain Control while Unreal is focused.
+   *
+   * @param keycode Client virtual-key code.
+   * @return Host virtual-key code to hold until the client releases it.
+   */
+  std::uint16_t active_keybinding(std::uint16_t keycode) {
+    const auto mapped = map_keycode(keycode);
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+    if (config::input.mac_unreal_shortcuts &&
+        ((keycode == VKEY_LCONTROL && mapped == VKEY_LWIN) ||
+         (keycode == VKEY_RCONTROL && mapped == VKEY_RWIN))) {
+  #ifdef SUNSHINE_TESTS
+      if (unreal_focus_override) {
+        return *unreal_focus_override ? keycode : mapped;
+      }
+  #endif
+      if (platf::x11_clipboard::has_active_window_class("UnrealEditor")) {
+        return keycode;
+      }
+    }
+#endif
+    return mapped;
+  }
+
+  /**
+   * @brief Check whether another client key already holds this host Control key.
+   * @param host_key Host virtual-key code.
+   * @return True if this Control key is already held.
+   */
+  bool host_control_is_held(std::uint16_t host_key) {
+    if (host_key != VKEY_LCONTROL && host_key != VKEY_RCONTROL) {
+      return false;
+    }
+    return std::ranges::any_of(key_press, [host_key](const auto &key) {
+      return key.second == host_key;
+    });
+  }
+
+  /**
    * @brief Update the side-specific state for a client modifier key.
    *
    * @param input Input context tracking the modifier keys.
@@ -1070,10 +1142,71 @@ namespace input {
     platf::keyboard_update(platf_input, key_code, release, flags);
   }
 
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+  /** @brief A native paste chord queued or held by the input worker. */
+  struct native_paste_t {
+    thread_pool_util::ThreadPool::task_id_t task {};  ///< Pending press or release.
+    bool down {};  ///< Whether the synthetic keys are held.
+    bool shift {};  ///< Whether the receiving application needs Shift.
+  };
+
+  static native_paste_t native_paste;  ///< The desktop can receive one paste chord at a time.
+  constexpr auto native_paste_vkey = 0x56;  ///< Windows virtual-key code for V.
+#endif
+
+  /** @brief Cancel a pending paste and release any synthetic keys before other input. */
+  void cancel_native_paste() {
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+    const auto paste = std::exchange(native_paste, {});
+    if (paste.task) {
+      task_pool.cancel(paste.task);
+    }
+    if (paste.down) {
+      emit_keyboard_update(native_paste_vkey, true, 0);
+      if (paste.shift) {
+        emit_keyboard_update(VKEY_LSHIFT, true, 0);
+      }
+      emit_keyboard_update(VKEY_LCONTROL, true, 0);
+    }
+#endif
+  }
+
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+  /**
+   * @brief Deliver a paste chord and hold it across desktop event processing.
+   * @param shift Whether the receiving application needs Shift.
+   */
+  void press_native_paste_keys(bool shift) {
+    native_paste.shift = shift;
+    native_paste.down = true;
+    emit_keyboard_update(VKEY_LCONTROL, false, 0);
+    if (shift) {
+      emit_keyboard_update(VKEY_LSHIFT, false, 0);
+    }
+    emit_keyboard_update(native_paste_vkey, false, 0);
+    native_paste.task = task_pool.pushDelayed(cancel_native_paste, 50ms).task_id;
+  }
+
+  /**
+   * @brief Wait for the new clipboard offer before invoking paste in the original window.
+   * @param target Window and keyboard shortcut selected when clipboard ownership changed.
+   */
+  void schedule_native_paste(platf::x11_clipboard::paste_target_t target) {
+    native_paste.task = task_pool.pushDelayed([target]() {
+                                   native_paste.task = nullptr;
+                                   if (platf::x11_clipboard::is_active_window(target.window)) {
+                                     press_native_paste_keys(target.shortcut == platf::x11_clipboard::paste_shortcut_e::ctrl_shift_v);
+                                   }
+                                 },
+                                              20ms)
+                          .task_id;
+  }
+#endif
+
   /**
    * @brief Send key and modifiers.
    *
-   * @param key_code Moonlight keyboard packet key code.
+   * @param key_code Effective host keyboard key code.
    * @param release Whether the key or button event is a release.
    * @param flags Bit flags that modify the requested operation.
    * @param synthetic_modifiers Synthetic modifiers.
@@ -1092,7 +1225,7 @@ namespace input {
       }
     }
 
-    emit_keyboard_update(map_keycode(key_code), release, flags);
+    emit_keyboard_update(key_code, release, flags);
 
     if (!release) {
       // Raise any synthetic modifier keys we pressed
@@ -1117,12 +1250,13 @@ namespace input {
    */
   void repeat_key(uint16_t key_code, uint8_t flags, uint8_t synthetic_modifiers) {
     // If key no longer pressed, stop repeating
-    if (!key_press[make_kpid(key_code, flags)]) {
+    const auto &host_key = key_press[make_kpid(key_code, flags)];
+    if (!host_key) {
       key_press_repeat_id = nullptr;
       return;
     }
 
-    send_key_and_modifiers(key_code, false, flags, synthetic_modifiers);
+    send_key_and_modifiers(*host_key, false, flags, synthetic_modifiers);
 
     key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, key_code, flags, synthetic_modifiers).task_id;
   }
@@ -1141,6 +1275,9 @@ namespace input {
     auto release = util::endian::little(packet->header.magic) == KEY_UP_EVENT_MAGIC;
     auto keyCode = packet->keyCode & 0x00FF;
 
+    if (!release) {
+      cancel_native_paste();
+    }
     update_modifier_state(*input, keyCode, release);
 
     // Right-alt maps to meta, so it must not also register as ALT
@@ -1164,8 +1301,8 @@ namespace input {
       }
     }
 
-    auto &pressed = key_press[make_kpid(keyCode, packet->flags)];
-    if (!pressed) {
+    auto &held_key = key_press[make_kpid(keyCode, packet->flags)];
+    if (!held_key) {
       if (!release) {
         // A new key has been pressed down, we need to check for key combo's
         // If a key-combo has been pressed down, don't pass it through
@@ -1189,9 +1326,17 @@ namespace input {
       return;
     }
 
-    pressed = !release;
-
-    send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers);
+    const auto host_key = release ? *held_key : active_keybinding(keyCode);
+    if (release) {
+      held_key.reset();
+    }
+    const bool hold_shared_control = host_control_is_held(host_key);
+    if (!release) {
+      held_key = host_key;
+    }
+    if (!hold_shared_control) {
+      send_key_and_modifiers(host_key, release, packet->flags, synthetic_modifiers);
+    }
 
     // Track the modifier state the client is holding, not the remapped host key.
     // This is compared against packet->modifiers above, which is client-side, so a
@@ -1668,6 +1813,28 @@ namespace input {
   }
 
   /**
+   * @brief Check that a clipboard offer is bounded, NUL-free UTF-8.
+   *
+   * @param text The offered clipboard bytes.
+   * @return True when the offer can be served to X11 applications as UTF8_STRING.
+   */
+  bool valid_clipboard_text(std::span<const std::uint8_t> text) {
+    if (text.empty() || text.size() > clipboard_paste_max_bytes) {
+      return false;
+    }
+
+    auto cursor = reinterpret_cast<const char *>(text.data());
+    const auto end = cursor + text.size();
+    while (cursor != end) {
+      const auto code_point = boost::locale::utf::utf_traits<char>::decode(cursor, end);
+      if (code_point == 0 || code_point == boost::locale::utf::illegal || code_point == boost::locale::utf::incomplete) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * @brief Validate an input packet before any typed access or batching.
    *
    * @param packet Raw packet bytes.
@@ -1707,6 +1874,12 @@ namespace input {
         return validate_fixed_input_packet<NV_KEYBOARD_PACKET>(packet, declared_size);
       case UTF8_TEXT_EVENT_MAGIC:
         return declared_size - sizeof(header.magic) <= UTF8_TEXT_EVENT_MAX_COUNT;
+      case clipboard_paste_magic:
+        return declared_size == packet.size() - sizeof(header.size) &&
+               valid_clipboard_text(packet.subspan(sizeof(header)));
+      case clipboard_focus_magic:
+      case clipboard_paste_current_magic:
+        return packet.size() == sizeof(header) && declared_size == sizeof(header.magic);
       case MULTI_CONTROLLER_MAGIC_GEN5:
         return validate_fixed_input_packet<NV_MULTI_CONTROLLER_PACKET>(packet, declared_size);
       case SS_TOUCH_MAGIC:
@@ -2064,12 +2237,15 @@ namespace input {
         break;
       case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
       case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+        cancel_native_paste();
         passthrough(input, (PNV_MOUSE_BUTTON_PACKET) payload);
         break;
       case SCROLL_MAGIC_GEN5:
+        cancel_native_paste();
         passthrough(input, (PNV_SCROLL_PACKET) payload);
         break;
       case SS_HSCROLL_MAGIC:
+        cancel_native_paste();
         passthrough(input, (PSS_HSCROLL_PACKET) payload);
         break;
       case KEY_DOWN_EVENT_MAGIC:
@@ -2079,6 +2255,29 @@ namespace input {
       case UTF8_TEXT_EVENT_MAGIC:
         passthrough(static_cast<const NV_UNICODE_PACKET *>(static_cast<const void *>(payload)));
         break;
+      case clipboard_focus_magic:
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+        input->clipboard_generation = platf::x11_clipboard::selection_generation().value_or(0);
+#endif
+        break;
+      case clipboard_paste_magic:
+      case clipboard_paste_current_magic: {
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+        cancel_native_paste();
+        const auto expected_generation = std::exchange(input->clipboard_generation, std::nullopt);
+        if (std::ranges::none_of(key_press, [](const auto &key) {
+              return key.second.has_value();
+            })) {
+          const std::string_view text {reinterpret_cast<const char *>(entry.data() + sizeof(NV_INPUT_HEADER)), entry.size() - sizeof(NV_INPUT_HEADER)};
+          if (const auto target = platf::x11_clipboard::offer(text, expected_generation)) {
+            schedule_native_paste(*target);
+          } else {
+            BOOST_LOG(debug) << "Native clipboard paste has no ready X11 target"sv;
+          }
+        }
+#endif
+        break;
+      }
       case MULTI_CONTROLLER_MAGIC_GEN5:
         passthrough(input, (PNV_MULTI_CONTROLLER_PACKET) payload);
         break;
@@ -2107,8 +2306,9 @@ namespace input {
    * @brief Called on the control stream thread to queue an input message.
    * @param input The input context pointer.
    * @param input_data The input message.
+   * @param authenticated_clipboard Whether the message arrived on the verified V2 control stream.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, bool authenticated_clipboard) {
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2120,6 +2320,13 @@ namespace input {
       } else {
         BOOST_LOG(warning) << "Dropping malformed input packet with actual size ["sv << input_data.size() << ']';
       }
+      return;
+    }
+
+    const auto magic = util::endian::little(header.magic);
+    if ((magic == clipboard_paste_magic && (!authenticated_clipboard || !native_clipboard_available())) ||
+        ((magic == clipboard_focus_magic || magic == clipboard_paste_current_magic) &&
+         (!authenticated_clipboard || !native_clipboard_tracks_ownership()))) {
       return;
     }
 
@@ -2146,13 +2353,14 @@ namespace input {
    * @brief Release every pressed keyboard key tracked by Sunshine.
    */
   void reset_keyboard_keys() {
-    for (auto &[key, pressed] : key_press) {
-      if (pressed) {
-        // key_press is keyed on the client's unmapped virtual-key code, but the press was
-        // emitted through map_keycode(). Release the host key that actually went down,
-        // otherwise a remapped modifier stays latched after the client disconnects.
-        emit_keyboard_update(map_keycode(vk_from_kpid(key) & 0x00FF), true, flags_from_kpid(key));
-        pressed = false;
+    cancel_native_paste();
+    for (auto &[key, held_key] : key_press) {
+      if (held_key) {
+        const auto host_key = *held_key;
+        held_key.reset();
+        if (!host_control_is_held(host_key)) {
+          emit_keyboard_update(host_key, true, flags_from_kpid(key));
+        }
       }
     }
   }
@@ -2198,6 +2406,16 @@ namespace input {
   void reset(std::shared_ptr<input_t> &input) {
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
+
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      input->input_queue.remove_if([](const auto &entry) {
+        NV_INPUT_HEADER header;
+        std::memcpy(&header, entry.data(), sizeof(header));
+        const auto magic = util::endian::little(header.magic);
+        return magic == clipboard_paste_magic || magic == clipboard_focus_magic || magic == clipboard_paste_current_magic;
+      });
+    }
 
     // Ensure input is synchronous, by using the task_pool
     task_pool.push(reset_input_state, input);
@@ -2253,6 +2471,7 @@ namespace input {
         state.inputs.swap(inputs);
       }
       destroy_gamepads(inputs);
+      cancel_native_paste();
       platf_input.reset();
     }
   };
@@ -2351,6 +2570,17 @@ namespace input {
       keyboard_sink() = std::move(sink);
     }
 
+  #ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+    void set_unreal_focus(std::optional<bool> focused) {
+      unreal_focus_override = focused;
+    }
+
+    void press_clipboard_keys(bool shift) {
+      cancel_native_paste();
+      press_native_paste_keys(shift);
+    }
+  #endif
+
     void send_keyboard_packet(std::shared_ptr<input_t> &input, std::uint16_t key_code, std::uint8_t modifiers, std::uint8_t flags, bool release) {
       const std::uint32_t magic = release ? KEY_UP_EVENT_MAGIC : KEY_DOWN_EVENT_MAGIC;
 
@@ -2366,6 +2596,7 @@ namespace input {
     }
 
     void reset_keyboard_state() {
+      cancel_native_paste();
       task_pool.cancel(key_press_repeat_id);
       key_press_repeat_id = nullptr;
       key_press.clear();
