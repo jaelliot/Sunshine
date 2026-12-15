@@ -925,7 +925,14 @@ namespace rtsp_stream {
     std::stringstream ss;
 
     // Tell the client about our supported features
-    ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
+    auto features = static_cast<std::uint32_t>(platf::get_capabilities());
+    if (input::native_clipboard_available()) {
+      features |= input::clipboard_paste_feature;
+      if (input::native_clipboard_tracks_ownership()) {
+        features |= input::clipboard_ownership_feature;
+      }
+    }
+    ss << "a=x-ss-general.featureFlags:" << features << std::endl;
 
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;

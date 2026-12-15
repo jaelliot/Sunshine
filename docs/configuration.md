@@ -736,6 +736,32 @@ supported on the current platform.
     </tr>
 </table>
 
+### native_clipboard_paste
+
+Allow a compatible macOS client to paste plain text into the active Linux X11 desktop. The host
+accepts up to 16 KiB of UTF-8 per paste over the encrypted V2 control stream. Keyboard input
+and an X11 graphical session are required. When GNOME Terminal has focus, the host uses its
+default Ctrl+Shift+V shortcut. Defaults to disabled.
+
+If the build and X server support XFixes selection notifications, compatible clients can
+paste the current Ubuntu clipboard and preserve text copied on Ubuntu after a Mac clipboard
+offer was detected. Text transfer runs from macOS to Ubuntu on a paste request.
+
+```ini
+native_clipboard_paste = enabled
+```
+
+### mac_unreal_shortcuts
+
+On X11, retain the physical Control modifier while Unreal Editor is active when
+the host keybindings map it to Super. This supports the native macOS Unreal
+chords for Content Drawer and editor settings. An already pressed modifier
+retains its mapping until release, even when focus changes. Defaults to disabled.
+
+```ini
+mac_unreal_shortcuts = enabled
+```
+
 ### keybindings
 
 <table>

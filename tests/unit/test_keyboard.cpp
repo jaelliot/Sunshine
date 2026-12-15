@@ -51,6 +51,7 @@ namespace {
   constexpr std::uint16_t VKEY_SPACE = 0x20;
   constexpr std::uint16_t VKEY_A = 0x41;
   constexpr std::uint16_t VKEY_B = 0x42;
+  constexpr std::uint16_t VKEY_V = 0x56;
   constexpr std::uint16_t VKEY_Z = 0x5A;
   constexpr std::uint16_t VKEY_LWIN = 0x5B;
   constexpr std::uint16_t VKEY_RWIN = 0x5C;
@@ -352,6 +353,9 @@ namespace {
      * @brief Stop recording, drop tracked key state, and restore configuration.
      */
     void TearDown() override {
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+      input::testing::set_unreal_focus(std::nullopt);
+#endif
       input::testing::set_keyboard_sink({});
       input::testing::reset_keyboard_state();
       stream_.reset();
@@ -641,6 +645,65 @@ TEST_F(KeyboardPassthroughTest, EmitsRemappedKeycodesFromKeybindings) {
   release(VKEY_A);
   EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A)}));
 }
+
+#ifdef SUNSHINE_BUILD_X11_CLIPBOARD
+TEST_F(KeyboardPassthroughTest, PreservesMacControlForUnrealUntilRelease) {
+  config::input.mac_unreal_shortcuts = true;
+  config::input.keybindings = {{VKEY_LCONTROL, VKEY_LWIN}, {VKEY_RCONTROL, VKEY_RWIN}};
+
+  input::testing::set_unreal_focus(true);
+  press(VKEY_LCONTROL, MODIFIER_CTRL);
+  press(VKEY_SPACE, MODIFIER_CTRL);
+  release(VKEY_SPACE, MODIFIER_CTRL);
+  input::testing::set_unreal_focus(false);
+  release(VKEY_LCONTROL);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_LCONTROL), pressed(VKEY_SPACE), released(VKEY_SPACE), released(VKEY_LCONTROL)}));
+
+  press(VKEY_RCONTROL, MODIFIER_CTRL);
+  input::testing::set_unreal_focus(true);
+  release(VKEY_RCONTROL);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_RWIN), released(VKEY_RWIN)}));
+}
+
+TEST_F(KeyboardPassthroughTest, KeepsControlDownUntilBothMacModifiersAreReleased) {
+  config::input.mac_unreal_shortcuts = true;
+  config::input.keybindings = {{VKEY_LCONTROL, VKEY_LWIN}, {VKEY_LWIN, VKEY_LCONTROL}};
+  input::testing::set_unreal_focus(true);
+
+  press(VKEY_LWIN, MODIFIER_META);
+  press(VKEY_LCONTROL, MODIFIER_CTRL | MODIFIER_META);
+  release(VKEY_LWIN, MODIFIER_CTRL);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_LCONTROL)}));
+
+  input::testing::set_unreal_focus(false);
+  input::testing::release_held_keys();
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_LCONTROL)}));
+}
+
+TEST_F(KeyboardPassthroughTest, HoldsNativePasteKeysUntilReset) {
+  input::testing::press_clipboard_keys(true);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_LCONTROL), pressed(VKEY_LSHIFT), pressed(VKEY_V)}));
+
+  input::testing::release_held_keys();
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_V), released(VKEY_LSHIFT), released(VKEY_LCONTROL)}));
+  input::testing::release_held_keys();
+  EXPECT_TRUE(taken().empty());
+}
+
+TEST_F(KeyboardPassthroughTest, ReleasesNativePasteBeforeOrdinaryKeyPress) {
+  input::testing::press_clipboard_keys(false);
+  EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_LCONTROL), pressed(VKEY_V)}));
+
+  // The client's redundant Command-up cannot prematurely end the synthetic chord.
+  release(VKEY_LWIN);
+  EXPECT_TRUE(taken().empty());
+
+  press(VKEY_A);
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_V), released(VKEY_LCONTROL), pressed(VKEY_A)}));
+  release(VKEY_A);
+  EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_A)}));
+}
+#endif
 
 TEST_F(KeyboardPassthroughTest, DoesNotInjectSyntheticAltWhenAltIsRemappedToMeta) {
   // Regression test for the Cmd+Space report: a macOS host swaps Super and Alt so a PC keyboard

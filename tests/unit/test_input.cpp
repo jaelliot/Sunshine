@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // moonlight-common-c includes
@@ -205,6 +206,50 @@ TEST(InputPacketValidationTest, PreservesUnknownPacketHandlingWithinDeclaredBoun
   constexpr std::uint32_t unknown_magic = 0x12345678;
   const auto packet = make_input_packet(unknown_magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER));
   EXPECT_TRUE(input::testing::is_valid_input_packet(packet));
+}
+
+TEST(InputPacketValidationTest, NativeClipboardAcceptsBoundedUtf8AndRequiresExactLength) {
+  const auto make_clipboard_packet = [](std::string_view text) {
+    auto packet = make_input_packet(input::clipboard_paste_magic, sizeof(std::uint32_t) + text.size(), sizeof(NV_INPUT_HEADER) + text.size());
+    if (!text.empty()) {
+      std::memcpy(packet.data() + sizeof(NV_INPUT_HEADER), text.data(), text.size());
+    }
+    return packet;
+  };
+
+  auto packet = make_clipboard_packet("caf\xC3\xA9\n\t\xF0\x9F\x8E\xAE");
+  EXPECT_TRUE(input::testing::is_valid_input_packet(packet));
+  packet.push_back('X');
+  EXPECT_FALSE(input::testing::is_valid_input_packet(packet));
+  EXPECT_FALSE(input::testing::is_valid_input_packet(make_clipboard_packet("")));
+  EXPECT_FALSE(input::testing::is_valid_input_packet(make_clipboard_packet(std::string_view {"a\0b", 3})));
+  EXPECT_FALSE(input::testing::is_valid_input_packet(make_clipboard_packet("\xC0\x80")));
+  EXPECT_FALSE(input::testing::is_valid_input_packet(make_clipboard_packet("\xF0\x9F")));
+  EXPECT_TRUE(input::testing::is_valid_input_packet(make_clipboard_packet(std::string(input::clipboard_paste_max_bytes, 'x'))));
+  EXPECT_FALSE(input::testing::is_valid_input_packet(make_clipboard_packet(std::string(input::clipboard_paste_max_bytes + 1, 'x'))));
+}
+
+TEST(InputPacketValidationTest, ClipboardOwnershipCommandsRequireHeaderOnly) {
+  for (const auto magic : {input::clipboard_focus_magic, input::clipboard_paste_current_magic}) {
+    const auto valid = make_input_packet(magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER));
+    const auto trailing_byte = make_input_packet(magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER) + 1);
+    const auto declared_byte = make_input_packet(magic, sizeof(std::uint32_t) + 1, sizeof(NV_INPUT_HEADER) + 1);
+    EXPECT_TRUE(input::testing::is_valid_input_packet(valid));
+    EXPECT_FALSE(input::testing::is_valid_input_packet(trailing_byte));
+    EXPECT_FALSE(input::testing::is_valid_input_packet(declared_byte));
+  }
+}
+
+TEST_F(InputGamepadSessionTest, RejectsNativeClipboardWithoutAuthenticatedControl) {
+  ASSERT_FALSE(task_pool.running());
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "clipboard-client");
+  auto packet = make_input_packet(input::clipboard_paste_magic, sizeof(std::uint32_t) + 1, sizeof(NV_INPUT_HEADER) + 1);
+  packet.back() = 'x';
+  input::passthrough(stream_input, std::move(packet));
+  for (const auto magic : {input::clipboard_focus_magic, input::clipboard_paste_current_magic}) {
+    input::passthrough(stream_input, make_input_packet(magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER)));
+  }
+  EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 0);
 }
 
 TEST_F(InputGamepadSessionTest, RejectsMalformedBatchablePacketsAtQueueIngress) {

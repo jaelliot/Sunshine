@@ -306,6 +306,8 @@ namespace config {
 
     bool high_resolution_scrolling;  ///< Enable high-resolution mouse-wheel events.
     bool native_pen_touch;  ///< Enable native pen and touch injection.
+    bool native_clipboard_paste = false;  ///< Accept plain-text paste over encrypted X11 desktop streams.
+    bool mac_unreal_shortcuts = false;  ///< Retain the Mac Control modifier in the focused X11 Unreal Editor.
   };
 
   namespace flag {
