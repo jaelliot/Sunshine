@@ -337,6 +337,13 @@ namespace nvhttp {
    * @return true if the client was found and updated.
    */
   bool set_client_enabled(std::string_view uuid, bool enabled);
+
+  /**
+   * @brief Check whether a paired client may start a pending stream.
+   * @param cert PEM certificate bound to the HTTPS launch.
+   * @return Whether the exact pairing is still enabled.
+   */
+  bool stream_client_enabled(std::string_view cert);
   /**
    * @brief Get cert by UUID.
    *
@@ -360,7 +367,7 @@ namespace nvhttp {
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void erase_all_clients();
+  bool erase_all_clients();
 
 #ifdef SUNSHINE_TESTS
   /**

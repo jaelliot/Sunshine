@@ -184,7 +184,8 @@ namespace platf {
 
     _FN(shm_get_image_unchecked, xcb_shm_get_image_cookie_t, (xcb_connection_t * c, xcb_drawable_t drawable, int16_t x, int16_t y, uint16_t width, uint16_t height, uint32_t plane_mask, uint8_t format, xcb_shm_seg_t shmseg, uint32_t offset));
 
-    _FN(shm_attach, xcb_void_cookie_t, (xcb_connection_t * c, xcb_shm_seg_t shmseg, uint32_t shmid, uint8_t read_only));
+    _FN(shm_attach_checked, xcb_void_cookie_t, (xcb_connection_t * c, xcb_shm_seg_t shmseg, uint32_t shmid, uint8_t read_only));
+    _FN(request_check, xcb_generic_error_t *, (xcb_connection_t * c, xcb_void_cookie_t cookie));
 
     _FN(get_extension_data, xcb_query_extension_reply_t *, (xcb_connection_t * c, xcb_extension_t *ext));
 
@@ -219,7 +220,7 @@ namespace platf {
         {(dyn::apiproc *) &shm_id, "xcb_shm_id"},
         {(dyn::apiproc *) &shm_get_image_reply, "xcb_shm_get_image_reply"},
         {(dyn::apiproc *) &shm_get_image_unchecked, "xcb_shm_get_image_unchecked"},
-        {(dyn::apiproc *) &shm_attach, "xcb_shm_attach"},
+        {(dyn::apiproc *) &shm_attach_checked, "xcb_shm_attach_checked"},
       };
 
       if (dyn::load(handle, funcs)) {
@@ -258,6 +259,7 @@ namespace platf {
         {(dyn::apiproc *) &connect, "xcb_connect"},
         {(dyn::apiproc *) &setup_roots_iterator, "xcb_setup_roots_iterator"},
         {(dyn::apiproc *) &generate_id, "xcb_generate_id"},
+        {(dyn::apiproc *) &request_check, "xcb_request_check"},
       };
 
       if (dyn::load(handle, funcs)) {
@@ -698,17 +700,6 @@ namespace platf {
 
     shm_data_t data;  ///< Attached SysV shared-memory data used by XShm.
 
-    task_pool_util::TaskPool::task_id_t refresh_task_id;  ///< Refresh task ID.
-
-    /**
-     * @brief Refresh X11 shared-memory capture after a scheduled delay.
-     */
-    void delayed_refresh() {
-      refresh();
-
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
-    }
-
     /**
      * @brief Open an X11 shared-memory capture backend.
      *
@@ -717,20 +708,20 @@ namespace platf {
     shm_attr_t(mem_type_e mem_type):
         x11_attr_t(mem_type),
         shm_xdisplay {x11::OpenDisplay(nullptr)} {
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
-    }
-
-    ~shm_attr_t() override {
-      while (!task_pool.cancel(refresh_task_id));
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
       auto next_frame = std::chrono::steady_clock::now();
+      auto next_refresh = next_frame;
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
+        if (const auto now = std::chrono::steady_clock::now(); now >= next_refresh) {
+          refresh();
+          next_refresh = now + 2s;
+        }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
@@ -851,19 +842,30 @@ namespace platf {
       display = iter.data;
       seg = xcb::generate_id(xcb.get());
 
-      shm_id.id = shmget(IPC_PRIVATE, frame_size(), IPC_CREAT | 0777);
+      shm_id.id = shmget(IPC_PRIVATE, frame_size(), IPC_CREAT | 0600);
       if (shm_id.id == -1) {
         BOOST_LOG(error) << "shmget failed"sv;
         return -1;
       }
 
-      xcb::shm_attach(xcb.get(), seg, shm_id.id, false);
       data.data = shmat(shm_id.id, nullptr, 0);
 
       if ((uintptr_t) data.data == -1) {
         BOOST_LOG(error) << "shmat failed"sv;
 
         return -1;
+      }
+
+      auto attach = xcb::shm_attach_checked(xcb.get(), seg, shm_id.id, false);
+      if (auto *error = xcb::request_check(xcb.get(), attach)) {
+        BOOST_LOG(warning) << "X server could not attach owner-only shared memory. Using standard X11 capture."sv;
+        std::free(error);
+        return -1;
+      }
+
+      // Existing attachments stay valid. The kernel reclaims the segment when both detach.
+      if (shmctl(shm_id.id, IPC_RMID, nullptr) == 0) {
+        shm_id.id = -1;
       }
 
       return 0;

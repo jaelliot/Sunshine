@@ -2,8 +2,8 @@
 <component type="desktop">
   <id>@PROJECT_FQDN@</id>
 
-  <name>@PROJECT_NAME@</name>
-  <summary>@PROJECT_BRIEF_DESCRIPTION@</summary>
+  <name>RenderSeat Host</name>
+  <summary>Stream a remote workstation to RenderSeat Client</summary>
 
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>@PROJECT_LICENSE@</project_license>

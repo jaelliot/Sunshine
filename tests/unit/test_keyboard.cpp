@@ -342,6 +342,7 @@ namespace {
 
       input::testing::set_keyboard_sink([this](const input::testing::keyboard_event_t &event) {
         events_.push_back(event);
+        return true;
       });
 
       static int session = 0;
@@ -965,6 +966,22 @@ TEST_F(KeyboardPassthroughTest, ReleasesTheRemappedHostKeyWhenTheClientDisconnec
   // key_press is keyed on the unmapped 0xA4, so releasing that would leave the host holding
   // the remapped key down forever.
   EXPECT_EQ(taken(), (std::vector<std::string> {released(VKEY_LWIN)}));
+}
+
+TEST_F(KeyboardPassthroughTest, RetriesFailedModifierReleaseOnRecovery) {
+  int releaseAttempts = 0;
+  input::testing::set_keyboard_sink([&](const auto &event) {
+    EXPECT_EQ(event.key_code, VKEY_LCONTROL);
+    return !event.release || ++releaseAttempts > 1;
+  });
+  press(VKEY_LCONTROL);
+  release(VKEY_LCONTROL);
+  EXPECT_EQ(releaseAttempts, 1);
+
+  input::testing::release_held_keys();
+  EXPECT_EQ(releaseAttempts, 2);
+  input::testing::release_held_keys();
+  EXPECT_EQ(releaseAttempts, 2);
 }
 
 TEST_F(KeyboardPassthroughTest, ReleasesTheRemappedRightAltForKeyRightaltToKeyWin) {

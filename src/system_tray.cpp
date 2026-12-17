@@ -5,32 +5,6 @@
 // macros
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
 
-  /**
-   * @def TRAY_ICON
-   * @brief Path to the default system tray icon.
-   */
-  #define TRAY_ICON WEB_DIR "images/logo-sunshine.svg"
-  /**
-   * @def TRAY_ICON_PLAYING
-   * @brief Path to the system tray icon used while streaming.
-   */
-  #define TRAY_ICON_PLAYING WEB_DIR "images/sunshine-playing.svg"
-  /**
-   * @def TRAY_ICON_PAUSING
-   * @brief Path to the system tray icon used while streaming is paused.
-   */
-  #define TRAY_ICON_PAUSING WEB_DIR "images/sunshine-pausing.svg"
-  /**
-   * @def TRAY_ICON_LOCKED
-   * @brief Path to the system tray icon used for pairing requests.
-   */
-  #define TRAY_ICON_LOCKED WEB_DIR "images/sunshine-locked.svg"
-  /**
-   * @def TRAY_ICON_VIRTUALHID
-   * @brief Path to the Virtual HID Driver notification icon.
-   */
-  #define TRAY_ICON_VIRTUALHID WEB_DIR "images/logo-libvirtualhid.svg"
-
   #if defined(_WIN32)
     /**
      * @def WIN32_LEAN_AND_MEAN
@@ -281,14 +255,23 @@ namespace system_tray {
   static auto virtualhid_license_menu = initial_virtualhid_license_menu();  ///< Virtual HID Driver license submenu.
   #endif
 
+  static const auto icon_dir = confighttp::web_dir() / "images";  ///< Source of the packaged tray icons.
+  static const auto icon_default = (icon_dir / "logo-sunshine.svg").string();  ///< Default tray icon.
+  static const auto icon_playing = (icon_dir / "sunshine-playing.svg").string();  ///< Streaming tray icon.
+  static const auto icon_pausing = (icon_dir / "sunshine-pausing.svg").string();  ///< Paused tray icon.
+  static const auto icon_locked = (icon_dir / "sunshine-locked.svg").string();  ///< Pairing tray icon.
+  #ifdef _WIN32
+  static const auto icon_virtualhid = (icon_dir / "logo-libvirtualhid.svg").string();  ///< Virtual HID tray icon.
+  #endif
+
   // Tray menu
   static struct tray tray = {
-    .icon = TRAY_ICON,
+    .icon = icon_default.c_str(),
     .tooltip = PROJECT_NAME,
     .menu =
       (struct tray_menu[]) {
         // Tray menu labels currently use the project's English source strings.
-        {.text = "Open Sunshine", .cb = tray_open_ui_cb},
+        {.text = "Open RenderSeat Host", .cb = tray_open_ui_cb},
         {.text = "-"},
   #ifdef _WIN32
         {.text = "Virtual HID Driver", .submenu = virtualhid_license_menu.data()},
@@ -313,10 +296,10 @@ namespace system_tray {
       },
   #ifdef _WIN32
     .iconPathCount = 5,
-    .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING, TRAY_ICON_VIRTUALHID},
+    .allIconPaths = {icon_default.c_str(), icon_locked.c_str(), icon_playing.c_str(), icon_pausing.c_str(), icon_virtualhid.c_str()},
   #else
     .iconPathCount = 4,
-    .allIconPaths = {TRAY_ICON, TRAY_ICON_LOCKED, TRAY_ICON_PLAYING, TRAY_ICON_PAUSING},
+    .allIconPaths = {icon_default.c_str(), icon_locked.c_str(), icon_playing.c_str(), icon_pausing.c_str()},
   #endif
   };
 

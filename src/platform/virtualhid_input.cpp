@@ -813,15 +813,14 @@ namespace platf::virtualhid {
     }
   }
 
-  void button_mouse(input_context_t &context, int button, bool release) {
-    if (context.mouse) {
-      const auto converted = mouse_button(button);
-      if (!converted) {
-        return;
-      }
-
-      log_failure("submit libvirtualhid mouse button"sv, context.mouse->button(*converted, !release));
+  bool button_mouse(input_context_t &context, int button, bool release) {
+    const auto converted = mouse_button(button);
+    if (!context.mouse || !converted) {
+      return false;
     }
+    const auto status = context.mouse->button(*converted, !release);
+    log_failure("submit libvirtualhid mouse button"sv, status);
+    return status.ok();
   }
 
   void scroll(input_context_t &context, int high_res_distance) {
@@ -836,10 +835,13 @@ namespace platf::virtualhid {
     }
   }
 
-  void keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags) {
-    if (context.keyboard) {
-      log_failure("submit libvirtualhid keyboard input"sv, context.keyboard->submit(keyboard_event(modcode, release, flags)));
+  bool keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags) {
+    if (!context.keyboard) {
+      return false;
     }
+    const auto status = context.keyboard->submit(keyboard_event(modcode, release, flags));
+    log_failure("submit libvirtualhid keyboard input"sv, status);
+    return status.ok();
   }
 
   void unicode(input_context_t &context, const char *utf8, int size) {
@@ -1052,8 +1054,8 @@ namespace platf {
     virtualhid::abs_mouse(virtualhid::get_input_context(input), touch_port, x, y);
   }
 
-  void button_mouse(input_t &input, int button, bool release) {
-    virtualhid::button_mouse(virtualhid::get_input_context(input), button, release);
+  bool button_mouse(input_t &input, int button, bool release) {
+    return virtualhid::button_mouse(virtualhid::get_input_context(input), button, release);
   }
 
   void scroll(input_t &input, int high_res_distance) {
@@ -1064,8 +1066,8 @@ namespace platf {
     virtualhid::hscroll(virtualhid::get_input_context(input), high_res_distance);
   }
 
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
-    virtualhid::keyboard_update(virtualhid::get_input_context(input), modcode, release, flags);
+  bool keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
+    return virtualhid::keyboard_update(virtualhid::get_input_context(input), modcode, release, flags);
   }
 
   void unicode(input_t &input, const char *utf8, int size) {

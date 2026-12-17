@@ -6,6 +6,9 @@
 
 // standard includes
 #include <atomic>
+#include <cstdio>
+#include <memory>
+#include <optional>
 
 // local includes
 #include "crypto.h"
@@ -19,6 +22,7 @@ namespace rtsp_stream {
    */
   struct launch_session_t {
     uint32_t id;  ///< RTSP launch-session identifier assigned before stream startup.
+    std::shared_ptr<std::FILE> deployment_lease;  ///< Shared lease that prevents a service update during launch and streaming.
 
     crypto::aes_t gcm_key;  ///< AES-GCM key negotiated for encrypted RTSP messages.
     crypto::aes_t iv;  ///< Initial RTSP AES-GCM IV supplied by the client.
@@ -45,6 +49,13 @@ namespace rtsp_stream {
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
   };
+
+  /**
+   * @brief Acquire the local deployment lease for a new launch or resume.
+   * @param exclusive Block new launches while an idle restart is being applied.
+   * @return Empty optional when the configured deployment lock is unavailable, or an empty lease when deployment locking is disabled.
+   */
+  std::optional<std::shared_ptr<std::FILE>> acquire_deployment_lease(bool exclusive = false);
 
   /**
    * @brief Queue a launch session until the RTSP client connects.

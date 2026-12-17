@@ -12,8 +12,11 @@
 #include <thread>
 #include <vector>
 
+#include <boost/property_tree/json_parser.hpp>
+
 // local includes
 #include <src/config.h>
+#include <src/httpcommon.h>
 #include <src/nvhttp.h>
 
 namespace fs = std::filesystem;
@@ -38,6 +41,7 @@ protected:
 
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
+    fs::remove(state_file.string() + ".lock", remove_error);
   }
 
   /**
@@ -51,6 +55,26 @@ protected:
     config::nvhttp.file_state = original_state_file;
     config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
     BaseTest::TearDown();
+  }
+
+  void load_duplicate_record(bool enabled) {
+    boost::property_tree::ptree state;
+    boost::property_tree::read_json(state_file.string(), state);
+    auto &devices = state.get_child("root.named_devices");
+    auto duplicate = devices.front().second;
+    duplicate.put("uuid", "legacy-duplicate");
+    duplicate.put("enabled", enabled);
+    devices.push_back({"", duplicate});
+    boost::property_tree::write_json(state_file.string(), state);
+    nvhttp::test_support::reload_client_state();
+  }
+
+  void make_state_unwritable() {
+    config::nvhttp.file_state = (state_file / "impossible-state.json").string();
+  }
+
+  void restore_state_path() {
+    config::nvhttp.file_state = state_file.string();
   }
 
 private:
@@ -131,12 +155,73 @@ TEST_F(ClientAuthorizationTest, MultipleClientsPersistAndUnpairIndependently) {
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(expired_credentials.x509));
 }
 
-TEST_F(ClientAuthorizationTest, DuplicateCertificateIdentityFailsClosed) {
+TEST_F(ClientAuthorizationTest, RepeatedPairingUsesOnePersistentIdentity) {
   const auto credentials = test_utils::certificates::generate_ca_credentials();
-  ASSERT_FALSE(nvhttp::test_support::add_client("first", credentials.x509, true).empty());
-  ASSERT_FALSE(nvhttp::test_support::add_client("second", credentials.x509, true).empty());
+  const auto uuid = nvhttp::test_support::add_client("first", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  EXPECT_EQ(nvhttp::test_support::add_client("again", test_utils::certificates::to_crlf_pem(credentials.x509), true), uuid);
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 1);
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
 
+TEST_F(ClientAuthorizationTest, LegacyDuplicatesRequireSuccessfulRepairPairing) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("first", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  load_duplicate_record(true);
+
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2);
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_EQ(nvhttp::test_support::add_client("again", credentials.x509, true), uuid);
+  nvhttp::test_support::reload_client_state();
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 1);
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, RepairPairingPreservesDisabledIdentity) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("first", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  load_duplicate_record(false);
+
+  EXPECT_TRUE(nvhttp::test_support::add_client("again", credentials.x509, true).empty());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2);
+  EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, FailedSavePreservesCurrentAndPersistedPairing) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("original", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+
+  make_state_unwritable();
+  EXPECT_FALSE(nvhttp::set_client_enabled(uuid, false));
+  EXPECT_FALSE(nvhttp::unpair_client(uuid));
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(nvhttp::test_support::add_client("retry", credentials.x509, true).empty());
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+
+  restore_state_path();
+  nvhttp::test_support::reload_client_state();
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, WebCredentialsAndPairingsShareOneStateFile) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("original", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  std::jthread credential_update([] {
+    EXPECT_EQ(http::save_user_creds(config::nvhttp.file_state, "fixture-user", "fixture-password"), 0);
+  });
+  EXPECT_TRUE(nvhttp::set_client_enabled(uuid, false));
+  credential_update.join();
+
+  boost::property_tree::ptree state;
+  boost::property_tree::read_json(config::nvhttp.file_state, state);
+  EXPECT_EQ(state.get<std::string>("username"), "fixture-user");
+  nvhttp::test_support::reload_client_state();
+  EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_EQ(nvhttp::get_cert_by_uuid(uuid), credentials.x509);
 }
 
 TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {

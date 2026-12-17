@@ -1168,7 +1168,7 @@ namespace platf {
    * @param button Mouse button identifier to press or release.
    * @param release Whether the key or button event is a release.
    */
-  void button_mouse(input_t &input, int button, bool release);
+  bool button_mouse(input_t &input, int button, bool release);
   /**
    * @brief Apply a vertical scroll event to the virtual mouse.
    *
@@ -1191,7 +1191,7 @@ namespace platf {
    * @param release Whether the key or button event is a release.
    * @param flags Bit flags that modify the requested operation.
    */
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
+  bool keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   /**
    * @brief Submit UTF-8 text input to the keyboard backend.

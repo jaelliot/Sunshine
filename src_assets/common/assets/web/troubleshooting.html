@@ -300,9 +300,12 @@
       <div class="card-body">
         <h2 id="restart">{{ $t('troubleshooting.restart_sunshine') }}</h2>
         <p>{{ $t('troubleshooting.restart_sunshine_desc') }}</p>
-        <div class="alert alert-success" v-if="restartPressed === true">
+        <div class="alert alert-success" v-if="restartAccepted" role="status">
           <check-circle :size="18" class="icon"></check-circle>
           {{ $t('troubleshooting.restart_sunshine_success') }}
+        </div>
+        <div class="alert alert-warning" v-if="restartError" role="alert">
+          {{ $t(restartError) }}
         </div>
         <div>
           <button class="btn btn-warning" :disabled="restartPressed" @click="restart">
@@ -515,6 +518,8 @@
           portalResetPressed: false,
           portalResetStatus: null,
           restartPressed: false,
+          restartAccepted: false,
+          restartError: '',
           showApplyMessage: false,
           platform: "",
           gamepadDriver: '',
@@ -729,16 +734,17 @@
         this.refreshLogs();
         this.refreshClients();
       },
-      beforeDestroy() {
+      beforeUnmount() {
         clearInterval(this.logInterval);
       },
       methods: {
         refreshLogs() {
-          fetch("./api/logs",)
-            .then((r) => r.text())
+          if (document.hidden) return;
+          fetch("./api/logs")
+            .then((r) => r.ok ? r.text() : null)
             .then((r) => {
-              this.logs = r;
-            });
+              if (r !== null) this.logs = r;
+            }).catch(() => {});
         },
         closeApp() {
           this.closeAppPressed = true;
@@ -831,17 +837,21 @@
             console.error('Failed to copy logs:', err);
           });
         },
-        restart() {
+        async restart() {
           this.restartPressed = true;
-          setTimeout(() => {
-            this.restartPressed = false;
-          }, 5000);
-          apiFetch("./api/restart", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
+          this.restartAccepted = false;
+          this.restartError = '';
+          try {
+            const response = await apiFetch("./api/restart", {method: "POST"});
+            this.restartAccepted = response.ok;
+            if (!response.ok) {
+              this.restartError = response.status === 409 ? 'config.restart_busy' : 'config.restart_failed';
             }
-          });
+          } catch {
+            this.restartError = 'config.restart_failed';
+          } finally {
+            this.restartPressed = false;
+          }
         },
         resetPortalToken() {
           this.portalResetPressed = true;

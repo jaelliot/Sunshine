@@ -389,12 +389,15 @@
     "qsv_preset_veryfast": "fastest (lowest quality)",
     "qsv_slow_hevc": "Allow Slow HEVC Encoding",
     "qsv_slow_hevc_desc": "This can enable HEVC encoding on older Intel GPUs, at the cost of higher GPU usage and worse performance.",
-    "restart_note": "Sunshine is restarting to apply changes.",
+    "restart_note": "Restart requested. Reload when RenderSeat Host is available.",
+    "restart_busy": "The host is busy. Saved changes can be applied after the stream closes.",
+    "restart_failed": "Could not confirm the restart. Check the host status before trying again.",
+    "save_failed": "The host did not confirm saving these settings.",
     "search_options": "Search configuration options...",
     "stream_audio": "Stream Audio",
     "stream_audio_desc": "Whether to stream audio or not. Disabling this can be useful for streaming headless displays as second monitors.",
-    "sunshine_name": "Sunshine Name",
-    "sunshine_name_desc": "The name displayed by Moonlight. If not specified, the PC's hostname is used",
+    "sunshine_name": "Host display name",
+    "sunshine_name_desc": "The name shown in the client. The PC hostname is used when this field is empty.",
     "sw_preset": "SW Presets",
     "sw_preset_desc": "Optimize the trade-off between encoding speed (encoded frames per second) and compression efficiency (quality per bit in the bitstream). Defaults to superfast.",
     "sw_preset_fast": "fast",
@@ -463,7 +466,7 @@
     "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients."
   },
   "index": {
-    "description": "Sunshine is a self-hosted game stream host for Moonlight.",
+    "description": "Stream this workstation to RenderSeat Client or another compatible client.",
     "download": "Download",
     "choose_gamepad_driver": "Choose Gamepad Drivers",
     "fix_now": "Fix Now",
@@ -494,7 +497,7 @@
     "virtualhid_outdated_title": "libvirtualhid Driver Outdated",
     "virtualhid_required_desc": "Virtual HID Driver is selected, but it is not installed. Install it and activate a paid license, or choose a different gamepad driver in Input configuration.",
     "virtualhid_required_title": "Virtual HID Driver Is Not Installed",
-    "welcome": "Hello, Sunshine!"
+    "welcome": "RenderSeat Host"
   },
   "navbar": {
     "applications": "Applications",
@@ -604,15 +607,15 @@
     "force_close_error": "Error while closing Application",
     "force_close_success": "Application Closed Successfully!",
     "logs": "Logs",
-    "logs_desc": "See the logs uploaded by Sunshine",
+    "logs_desc": "Recent host logs, up to 256 KiB.",
     "logs_find": "Find...",
     "portal_reset": "Reset XDG Portal Capture",
     "portal_reset_desc": "Clear the saved XDG Portal restore token and restart Sunshine. You will be prompted to select a display and grant permission again. This will terminate any running sessions.",
     "portal_reset_error": "Failed to clear the saved XDG Portal restore token.",
     "portal_reset_success": "XDG Portal capture was reset. Sunshine is restarting.",
     "restart_sunshine": "Restart Sunshine",
-    "restart_sunshine_desc": "If Sunshine isn't working properly, you can try restarting it. This will terminate any running sessions.",
-    "restart_sunshine_success": "Sunshine is restarting",
+    "restart_sunshine_desc": "Restart RenderSeat Host after the active stream closes.",
+    "restart_sunshine_success": "Restart requested. Reload when the host is available.",
     "troubleshooting": "Troubleshooting",
     "unpair_all": "Unpair All",
     "unpair_all_error": "Error while unpairing",
@@ -701,8 +704,8 @@
   "welcome": {
     "confirm_password": "Confirm password",
     "create_creds": "Before Getting Started, we need you to make a new username and password for accessing the Web UI.",
-    "create_creds_alert": "The credentials below are needed to access Sunshine's Web UI. Keep them safe, since you will never see them again!",
-    "greeting": "Welcome to Sunshine!",
+    "create_creds_alert": "Use these credentials to sign in to the RenderSeat Host setup page.",
+    "greeting": "Set up RenderSeat Host",
     "login": "Login",
     "welcome_success": "This page will reload soon, your browser will ask you for the new credentials"
   }

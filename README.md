@@ -1,12 +1,14 @@
 <div align="center">
   <img
     src="sunshine.svg"
-    alt="Sunshine icon"
+    alt="RenderSeat Host icon"
     width="256"
 />
-  <h1 align="center">Sunshine</h1>
-  <h4 align="center">Self-hosted game stream host for Moonlight.</h4>
+  <h1 align="center">RenderSeat Host</h1>
+  <h4 align="center">Stream a development workstation to RenderSeat Client.</h4>
 </div>
+
+<p align="center">Upstream Sunshine project resources</p>
 
 <div align="center">
   <a href="https://github.com/LizardByte/Sunshine"><img src="https://img.shields.io/github/stars/lizardbyte/sunshine.svg?logo=github&style=for-the-badge" alt="GitHub stars"></a>
@@ -22,15 +24,45 @@
   <a href="https://sonarcloud.io/project/overview?id=LizardByte_Sunshine"><img src="https://img.shields.io/sonar/quality_gate/LizardByte_Sunshine.svg?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarqubecloud&label=sonarcloud" alt="SonarCloud"></a>
 </div>
 
-## ℹ️ About
+## About RenderSeat Host
 
-Sunshine is a self-hosted game stream host for Moonlight.
-Offering low-latency, cloud gaming server capabilities with support for AMD, Intel, and Nvidia GPUs for hardware
-encoding. Software encoding is also available. You can connect to Sunshine from any Moonlight client on a variety of
-devices. A web UI is provided to allow configuration, and client pairing, from your favorite web browser. Pair from
-the local server or any mobile device.
+RenderSeat Host is the [Sunshine](https://github.com/LizardByte/Sunshine) fork used by
+[RenderSeat Client](https://github.com/jaelliot/moonlight-qt). The reference host runs
+Ubuntu 24.04 with X11. Use the setup page to configure applications,
+enter a pairing PIN, and manage clipboard and keyboard behavior. Compatible
+Moonlight clients can also connect.
 
-LizardByte has the full documentation hosted on [Read the Docs](https://docs.lizardbyte.dev/projects/sunshine)
+RenderSeat Host pins [libvirtualhid](https://github.com/jaelliot/libvirtualhid) for
+host-side virtual input. See [the fork’s releases](https://github.com/jaelliot/Sunshine/releases)
+for published RenderSeat Host packages. Use package `sunshine`
+and user service `app-dev.lizardbyte.app.Sunshine.service` for upgrades that
+reuse the host’s settings and pairings.
+
+### Build this branch on Ubuntu 24.04 (amd64)
+
+Initialize the pinned recursive submodules and use the dependencies in
+[`scripts/linux_build.sh`](scripts/linux_build.sh), GCC 14, CMake 4.3,
+CUDA 13.1, and Node 26. Use the Linux amd64 FFmpeg archive from the
+[release matching the build-deps submodule](https://github.com/LizardByte/build-deps/releases/tag/v2026.910.121303).
+Verify `Linux-x86_64-ffmpeg.tar.gz` against SHA-256
+`496d2bbb674d01e6033e31b9dfc15cbc9dc1494e882a4505f6ab1e03f75b385c`
+before extracting it to a separate directory. Pass the absolute path of its
+`ffmpeg` directory as `FFMPEG_PREPARED_BINARIES`. This prevents a missing Git
+tag in a container or shallow clone from selecting a different release.
+
+```sh
+CC=gcc-14 CXX=g++-14 cmake -S . -B cmake-build-ubuntu24 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_DOCS=OFF \
+  -DBUILD_WERROR=ON -DCMAKE_CUDA_HOST_COMPILER=gcc-14 \
+  -DSUNSHINE_ENABLE_X11=ON -DSUNSHINE_ENABLE_CUDA=ON \
+  -DSUNSHINE_ENABLE_DRM=ON -DSUNSHINE_ENABLE_WAYLAND=ON \
+  -DSUNSHINE_ENABLE_KWIN=ON -DSUNSHINE_ENABLE_PORTAL=ON \
+  -DFFMPEG_PREPARED_BINARIES="$ffmpeg_dir"
+cmake --build cmake-build-ubuntu24 --target sunshine test_sunshine
+(cd cmake-build-ubuntu24 && ./tests/test_sunshine)
+```
+
+Upstream Sunshine documentation is available on [Read the Docs](https://docs.lizardbyte.dev/projects/sunshine).
 
 * [Stable Docs](https://docs.lizardbyte.dev/projects/sunshine/latest/)
 * [Beta Docs](https://docs.lizardbyte.dev/projects/sunshine/master/)
