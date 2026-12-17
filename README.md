@@ -57,8 +57,9 @@ CC=gcc-14 CXX=g++-14 cmake -S . -B cmake-build-ubuntu24 -G Ninja \
   -DSUNSHINE_ENABLE_X11=ON -DSUNSHINE_ENABLE_CUDA=ON \
   -DSUNSHINE_ENABLE_DRM=ON -DSUNSHINE_ENABLE_WAYLAND=ON \
   -DSUNSHINE_ENABLE_KWIN=ON -DSUNSHINE_ENABLE_PORTAL=ON
-cmake --build cmake-build-ubuntu24 --target sunshine test_sunshine
+cmake --build cmake-build-ubuntu24 --target sunshine test_sunshine web-ui
 (cd cmake-build-ubuntu24 && ./tests/test_sunshine)
+(cd cmake-build-ubuntu24 && cpack -G DEB)
 ```
 
 Upstream Sunshine documentation is available on [Read the Docs](https://docs.lizardbyte.dev/projects/sunshine).

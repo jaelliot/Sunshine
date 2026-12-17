@@ -1314,17 +1314,6 @@ namespace confighttp {
       bool enabled = input_tree.value("enabled", true);
       output_tree["status"] = nvhttp::set_client_enabled(uuid, enabled);
 
-      if (!enabled && output_tree["status"]) {
-        auto cert = nvhttp::get_cert_by_uuid(uuid);
-        if (!cert.empty()) {
-          rtsp_stream::terminate_sessions_by_cert(cert);
-        }
-
-        if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0) {
-          proc::proc.terminate();
-        }
-      }
-
       send_response(response, output_tree);
     } catch (nlohmann::json::exception &e) {
       BOOST_LOG(warning) << "Update Client: "sv << e.what();
@@ -1368,16 +1357,7 @@ namespace confighttp {
       nlohmann::json output_tree;
       const nlohmann::json input_tree = nlohmann::json::parse(ss);
       const std::string uuid = input_tree.value("uuid", "");
-      const auto cert = nvhttp::get_cert_by_uuid(uuid);
-      const bool removed = nvhttp::unpair_client(uuid);
-      output_tree["status"] = removed;
-
-      if (removed && !cert.empty()) {
-        rtsp_stream::terminate_sessions_by_cert(cert);
-      }
-      if (removed && nvhttp::get_all_clients().empty()) {
-        proc::proc.terminate();
-      }
+      output_tree["status"] = nvhttp::unpair_client(uuid);
 
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1406,11 +1386,7 @@ namespace confighttp {
     print_req(request);
 
     nlohmann::json output_tree;
-    const bool erased = nvhttp::erase_all_clients();
-    if (erased) {
-      proc::proc.terminate();
-    }
-    output_tree["status"] = erased;
+    output_tree["status"] = nvhttp::erase_all_clients();
     send_response(response, output_tree);
   }
 

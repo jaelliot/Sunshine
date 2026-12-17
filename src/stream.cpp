@@ -2235,10 +2235,12 @@ namespace stream {
       session.controlEnd.view();
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
-      input::reset(session.input);
+      if (session.input) {
+        input::reset(session.input);
+      }
 
-      // If this is the last session, invoke the platform callbacks
-      if (--running_sessions == 0) {
+      // If this is the last session, invoke the platform callbacks for real workers.
+      if (--running_sessions == 0 && session.input) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
@@ -2304,6 +2306,19 @@ namespace stream {
 
       return 0;
     }
+
+#ifdef SUNSHINE_TESTS
+    int start_fixture(session_t &session, const std::string &) {
+      session.audioThread = std::jthread {[&]() { session.shutdown_event->view(); }};
+      session.videoThread = std::jthread {[&]() {
+        session.shutdown_event->view();
+        session.controlEnd.raise(true);
+      }};
+      session.state.store(state_e::RUNNING, std::memory_order_relaxed);
+      ++running_sessions;
+      return 0;
+    }
+#endif
 
     /**
      * @brief Allocate and initialize platform input state for a stream.

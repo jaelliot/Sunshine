@@ -9,6 +9,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -341,9 +344,10 @@ namespace nvhttp {
   /**
    * @brief Check whether a paired client may start a pending stream.
    * @param cert PEM certificate bound to the HTTPS launch.
-   * @return Whether the exact pairing is still enabled.
+   * @param generation Authorization grant captured by that request.
+   * @return Whether the same pairing grant is still enabled.
    */
-  bool stream_client_enabled(std::string_view cert);
+  bool stream_client_enabled(std::string_view cert, std::uint64_t generation);
   /**
    * @brief Get cert by UUID.
    *
@@ -384,6 +388,11 @@ namespace nvhttp {
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response> response,
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
     );
+
+    /** @brief Run the real launch transaction with deterministic preparation and startup substitutes. */
+    int prepare_client_launch(std::string_view cert, std::shared_ptr<std::FILE> lease,
+      const std::function<bool()> &prepare, const std::function<void()> &rollback,
+      const std::function<int()> &commit, int app_id = 0);
 
     /**
      * @brief Clear in-memory paired-client records without changing persisted state.

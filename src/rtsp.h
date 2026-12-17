@@ -6,6 +6,7 @@
 
 // standard includes
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -48,6 +49,8 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+    std::uint64_t client_generation = 0;  ///< Authorization grant captured at launch or resume.
+    bool prepared_display = false;  ///< Whether this attempt owns display preparation.
   };
 
   /**
@@ -63,6 +66,22 @@ namespace rtsp_stream {
    * @param launch_session Session state prepared by the GameStream launch handler.
    */
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+
+  /** @brief Whether there is a pending RTSP handoff. */
+  bool has_pending_launch();
+
+  /** @brief Resources retained by a cancelled launch until its cleanup completes. */
+  struct cancelled_launch_t {
+    std::shared_ptr<std::FILE> deployment_lease;  ///< Prevents deployment during rollback.
+    bool prepared_display;  ///< Whether the cancelled request prepared the display.
+  };
+
+  /**
+   * @brief Remove the pending handoff for the specified client, or for all clients.
+   * @param cert Certificate to match, or no filter.
+   * @return The cancelled request's cleanup state, if any.
+   */
+  std::optional<cancelled_launch_t> cancel_pending_launch(std::optional<std::string_view> cert = std::nullopt);
 
   /**
    * @brief Clear state for the specified launch session.
@@ -91,4 +110,13 @@ namespace rtsp_stream {
    * @brief Runs the RTSP server loop.
    */
   void start();
+
+#ifdef SUNSHINE_TESTS
+  namespace test_support {
+    /** @brief Retain a handoff as an RTSP socket would. */
+    std::shared_ptr<launch_session_t> pending_launch();
+    /** @brief Register a session through the production authorization gate using synthetic workers. */
+    int activate(launch_session_t &launch);
+  }
+#endif
 }  // namespace rtsp_stream

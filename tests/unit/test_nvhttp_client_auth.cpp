@@ -9,6 +9,7 @@
 // standard includes
 #include <atomic>
 #include <filesystem>
+#include <latch>
 #include <thread>
 #include <vector>
 
@@ -18,6 +19,8 @@
 #include <src/config.h>
 #include <src/httpcommon.h>
 #include <src/nvhttp.h>
+#include <src/process.h>
+#include <src/rtsp.h>
 
 namespace fs = std::filesystem;
 
@@ -48,6 +51,14 @@ protected:
    * @brief Remove test state and restore the caller's configuration.
    */
   void TearDown() override {
+    rtsp_stream::cancel_pending_launch();
+    rtsp_stream::terminate_sessions();
+    if (proc::proc.running() > 0) {
+      proc::proc.terminate();
+    }
+    if (added_app) {
+      proc::proc.get_apps().pop_back();
+    }
     nvhttp::test_support::reset_client_state();
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
@@ -77,7 +88,73 @@ protected:
     config::nvhttp.file_state = state_file.string();
   }
 
+  static constexpr int fixture_app_id = 19747;
+
+  void add_desktop_fixture() {
+    proc::ctx_t app {};
+    app.id = std::to_string(fixture_app_id);
+    app.name = "Authorization test desktop";
+    proc::proc.get_apps().push_back(std::move(app));
+    added_app = true;
+  }
+
+  static std::shared_ptr<std::FILE> make_lease() {
+    return {std::tmpfile(), [](auto *file) {
+      if (file) {
+        std::fclose(file);
+      }
+    }};
+  }
+
+  void revoke_during_preparation(bool unpair, bool resume) {
+    const auto credentials = test_utils::certificates::generate_ca_credentials();
+    const auto uuid = nvhttp::test_support::add_client("preparing", credentials.x509, true);
+    ASSERT_FALSE(uuid.empty());
+    add_desktop_fixture();
+    if (resume) {
+      // A desktop started elsewhere must survive the aborted resume.
+      ASSERT_EQ(proc::proc.execute(fixture_app_id, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+    }
+
+    auto lease = make_lease();
+    ASSERT_TRUE(lease);
+    const std::weak_ptr<std::FILE> lease_observer = lease;
+    std::latch preparing {1};
+    std::latch revoked {1};
+    bool display_prepared = false;
+    bool commit_called = false;
+    int status = 0;
+    std::jthread request([&] {
+      status = nvhttp::test_support::prepare_client_launch(credentials.x509, std::move(lease), [&] {
+        display_prepared = true;
+        preparing.count_down();
+        revoked.wait();
+        return true;
+      }, [&] { display_prepared = false; }, [&] {
+        commit_called = true;
+        return 0;
+      }, resume ? 0 : fixture_app_id);
+    });
+
+    preparing.wait();
+    EXPECT_TRUE(unpair ? nvhttp::unpair_client(uuid) : nvhttp::set_client_enabled(uuid, false));
+    EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+    if (!unpair) {
+      EXPECT_TRUE(nvhttp::set_client_enabled(uuid, true));
+    }
+    revoked.count_down();
+    request.join();
+
+    EXPECT_EQ(status, 401);
+    EXPECT_FALSE(display_prepared);
+    EXPECT_FALSE(commit_called);
+    EXPECT_FALSE(rtsp_stream::has_pending_launch());
+    EXPECT_TRUE(lease_observer.expired());
+    EXPECT_EQ(proc::proc.running(), resume ? fixture_app_id : 0);
+  }
+
 private:
+  bool added_app = false;
   fs::path state_file;  ///< Task-specific persisted state fixture.
   std::string original_state_file;  ///< State-file setting restored after each test.
   bool original_fresh_state;  ///< Fresh-state flag restored after each test.
@@ -246,4 +323,137 @@ TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
   EXPECT_TRUE(operations_succeeded);
   ASSERT_TRUE(nvhttp::set_client_enabled(uuid, false));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+
+TEST_F(ClientAuthorizationTest, DisableDuringLaunchPreparation) {
+  revoke_during_preparation(false, false);
+}
+
+TEST_F(ClientAuthorizationTest, UnpairDuringLaunchPreparation) {
+  revoke_during_preparation(true, false);
+}
+
+TEST_F(ClientAuthorizationTest, DisableDuringResumePreparation) {
+  revoke_during_preparation(false, true);
+}
+
+TEST_F(ClientAuthorizationTest, UnpairDuringResumePreparation) {
+  revoke_during_preparation(true, true);
+}
+
+TEST_F(ClientAuthorizationTest, DisableCancelsPendingAppAndReenableDoesNotReviveHandoff) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("pending", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  add_desktop_fixture();
+  auto lease = make_lease();
+  ASSERT_TRUE(lease);
+  const std::weak_ptr<std::FILE> lease_observer = lease;
+
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(credentials.x509, std::move(lease),
+    [] { return true; }, [] {}, [] { return 0; }, fixture_app_id), 200);
+  ASSERT_EQ(proc::proc.running(), fixture_app_id);
+  const auto stale = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(stale);
+
+  ASSERT_TRUE(nvhttp::set_client_enabled(uuid, false));
+  EXPECT_FALSE(rtsp_stream::has_pending_launch());
+  EXPECT_TRUE(lease_observer.expired());
+  EXPECT_EQ(proc::proc.running(), 0);
+
+  ASSERT_TRUE(nvhttp::set_client_enabled(uuid, true));
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(credentials.x509, make_lease(),
+    [] { return true; }, [] {}, [] { return 0; }, fixture_app_id), 200);
+  EXPECT_EQ(rtsp_stream::test_support::activate(*stale), 403);
+  const auto fresh = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(fresh);
+  EXPECT_EQ(rtsp_stream::test_support::activate(*fresh), 200);
+  EXPECT_EQ(rtsp_stream::test_support::activate(*fresh), 403);
+}
+
+TEST_F(ClientAuthorizationTest, TargetedUnpairStopsActiveSessionAndPreservesOtherClient) {
+  const auto first = test_utils::certificates::generate_ca_credentials();
+  const auto second = test_utils::certificates::generate_ca_credentials();
+  const auto first_uuid = nvhttp::test_support::add_client("first", first.x509, true);
+  const auto second_uuid = nvhttp::test_support::add_client("second", second.x509, true);
+  ASSERT_FALSE(first_uuid.empty());
+  ASSERT_FALSE(second_uuid.empty());
+  add_desktop_fixture();
+
+  auto first_lease = make_lease();
+  auto second_lease = make_lease();
+  ASSERT_TRUE(first_lease);
+  ASSERT_TRUE(second_lease);
+  const std::weak_ptr<std::FILE> first_observer = first_lease;
+  const std::weak_ptr<std::FILE> second_observer = second_lease;
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(first.x509, std::move(first_lease),
+    [] { return true; }, [] {}, [] { return 0; }, fixture_app_id), 200);
+  const auto active = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(active);
+  ASSERT_EQ(rtsp_stream::test_support::activate(*active), 200);
+  rtsp_stream::launch_session_clear(active->id);
+
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(second.x509, std::move(second_lease),
+    [] { ADD_FAILURE() << "Resume must not prepare the display while a stream is active"; return false; },
+    [] {}, [] { return 0; }), 200);
+  const auto resume = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(resume);
+  ASSERT_EQ(rtsp_stream::test_support::activate(*resume), 200);
+  rtsp_stream::launch_session_clear(resume->id);
+
+  ASSERT_TRUE(nvhttp::unpair_client(first_uuid));
+  EXPECT_EQ(rtsp_stream::session_count(), 1);
+  EXPECT_TRUE(first_observer.expired());
+  EXPECT_FALSE(second_observer.expired());
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(second.x509));
+  EXPECT_EQ(proc::proc.running(), fixture_app_id);
+}
+
+TEST_F(ClientAuthorizationTest, BulkUnpairStopsActiveAndPendingSessionsAfterSuccessfulSave) {
+  const auto first = test_utils::certificates::generate_ca_credentials();
+  const auto second = test_utils::certificates::generate_ca_credentials();
+  const auto first_uuid = nvhttp::test_support::add_client("active", first.x509, true);
+  const auto second_uuid = nvhttp::test_support::add_client("pending", second.x509, true);
+  ASSERT_FALSE(first_uuid.empty());
+  ASSERT_FALSE(second_uuid.empty());
+  add_desktop_fixture();
+
+  auto active_lease = make_lease();
+  auto pending_lease = make_lease();
+  ASSERT_TRUE(active_lease);
+  ASSERT_TRUE(pending_lease);
+  const std::weak_ptr<std::FILE> active_observer = active_lease;
+  const std::weak_ptr<std::FILE> pending_observer = pending_lease;
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(first.x509, std::move(active_lease),
+    [] { return true; }, [] {}, [] { return 0; }, fixture_app_id), 200);
+  const auto active = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(active);
+  ASSERT_EQ(rtsp_stream::test_support::activate(*active), 200);
+  rtsp_stream::launch_session_clear(active->id);
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(second.x509, std::move(pending_lease),
+    [] { return true; }, [] {}, [] { return 0; }), 200);
+  const auto pending = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(pending);
+
+  make_state_unwritable();
+  EXPECT_FALSE(nvhttp::set_client_enabled(first_uuid, false));
+  EXPECT_FALSE(nvhttp::unpair_client(second_uuid));
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_EQ(rtsp_stream::session_count(), 1);
+  EXPECT_TRUE(rtsp_stream::has_pending_launch());
+  EXPECT_FALSE(active_observer.expired());
+  EXPECT_FALSE(pending_observer.expired());
+  EXPECT_EQ(proc::proc.running(), fixture_app_id);
+
+  restore_state_path();
+  ASSERT_TRUE(nvhttp::erase_all_clients());
+  EXPECT_EQ(rtsp_stream::session_count(), 0);
+  EXPECT_FALSE(rtsp_stream::has_pending_launch());
+  EXPECT_EQ(rtsp_stream::test_support::activate(*pending), 403);
+  EXPECT_TRUE(active_observer.expired());
+  EXPECT_TRUE(pending_observer.expired());
+  EXPECT_EQ(proc::proc.running(), 0);
+  nvhttp::test_support::reload_client_state();
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
 }
