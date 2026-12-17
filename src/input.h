@@ -151,7 +151,7 @@ namespace input {
      * @param sink Recorder invoked in place of platf::keyboard_update, or empty to restore
      *             delivery to the platform backend.
      */
-    void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink);
+    void set_keyboard_sink(std::function<bool(const keyboard_event_t &)> sink);
 
   #ifdef SUNSHINE_BUILD_X11_CLIPBOARD
     /**

@@ -7,7 +7,10 @@
 
   // standard includes
   #include <array>
+  #include <cstdio>
   #include <cstdlib>
+  #include <memory>
+  #include <sys/file.h>
   #include <optional>
   #include <string>
 
@@ -17,6 +20,7 @@
   // local includes
   #include "src/logging.h"
   #include "src/platform/linux/misc.h"
+  #include "src/rtsp.h"
 
 namespace {
   /**
@@ -51,6 +55,29 @@ namespace {
     std::string name_;  ///< Environment variable name.
     std::optional<std::string> value_;  ///< Value present before the test changed the environment.
   };
+
+  TEST(ReleaseLeaseTest, PendingAndActiveOwnersExcludeDeploymentUntilLastRelease) {
+    environment_guard_t environment {"RENDERSEAT_RELEASE_LOCK"};
+    char path[] = "/tmp/renderseat-release-lock.XXXXXX";
+    const int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    auto cleanup = std::unique_ptr<char, void (*)(char *)>(path, [](char *file) { std::remove(file); });
+    auto close_file = [](std::FILE *file) { std::fclose(file); };
+    auto lock_file = std::unique_ptr<std::FILE, decltype(close_file)>(fdopen(fd, "r+"), close_file);
+    ASSERT_TRUE(lock_file);
+    ASSERT_EQ(setenv("RENDERSEAT_RELEASE_LOCK", path, 1), 0);
+
+    auto pending = rtsp_stream::acquire_deployment_lease();
+    ASSERT_TRUE(pending && *pending);
+    auto active = *pending;
+    pending.reset();
+    EXPECT_EQ(flock(fd, LOCK_EX | LOCK_NB), -1);
+    active.reset();
+    ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
+    EXPECT_FALSE(rtsp_stream::acquire_deployment_lease());
+    ASSERT_EQ(flock(fd, LOCK_UN), 0);
+    EXPECT_TRUE(rtsp_stream::acquire_deployment_lease());
+  }
 
   constexpr std::array unsafe_environment_variables {
     "GDK_PIXBUF_MODULEDIR",

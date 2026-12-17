@@ -12,10 +12,18 @@ extern "C" {
 // standard includes
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <format>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <utility>
+
+#ifdef __linux__
+  #include <fcntl.h>
+  #include <sys/file.h>
+  #include <unistd.h>
+#endif
 
 // lib includes
 #include <boost/asio.hpp>
@@ -27,6 +35,7 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -40,6 +49,29 @@ using asio::ip::udp;
 using namespace std::literals;
 
 namespace rtsp_stream {
+  std::optional<std::shared_ptr<std::FILE>> acquire_deployment_lease(bool exclusive) {
+#ifdef __linux__
+    const auto *path = std::getenv("RENDERSEAT_RELEASE_LOCK");
+    if (path && *path) {
+      int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+      if (fd < 0) {
+        return std::nullopt;
+      }
+      if (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+        close(fd);
+        return std::nullopt;
+      }
+      auto *file = fdopen(fd, "r+");
+      if (!file) {
+        close(fd);
+        return std::nullopt;
+      }
+      return std::shared_ptr<std::FILE>(file, std::fclose);
+    }
+#endif
+    return std::shared_ptr<std::FILE> {};
+  }
+
   /**
    * @brief Release msg resources.
    *
@@ -553,7 +585,7 @@ namespace rtsp_stream {
 
       auto socket = std::move(next_socket);
 
-      auto launch_session {launch_event.view(0s)};
+      auto launch_session = pending_launch();
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
         socket->session = launch_session;
@@ -593,42 +625,53 @@ namespace rtsp_stream {
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
+      const auto id = launch_session->id;
+      {
+        std::lock_guard lock {pending_mutex};
+        pending = std::move(launch_session);
+        pending_started = false;
       }
 
-      // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
-
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
+      // Asio timer operations stay on the RTSP thread. An old expiry cannot
+      // remove a replacement handoff, even if cancellation races the timer.
+      asio::post(io_context, [this, id]() {
+        const auto current = pending_launch();
+        if (!current || current->id != id) {
+          return;
         }
+        raised_timer.expires_after(config::stream.ping_timeout);
+        raised_timer.async_wait([this, id](const boost::system::error_code &ec) {
+          if (!ec) {
+            session_clear(id);
+          }
+        });
       });
     }
 
-    /**
-     * @brief Clear state for the oldest launch session.
-     * @param launch_session_id The ID of the session to clear.
-     */
-    void session_clear(uint32_t launch_session_id) {
-      // We currently only support a single pending RTSP session,
-      // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
-      if (launch_session) {
-        if (launch_session->id != launch_session_id) {
-          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          launch_event.pop();
-        }
+    /** @brief Snapshot the pending handoff for an incoming RTSP socket. */
+    std::shared_ptr<launch_session_t> pending_launch() {
+      std::lock_guard lock {pending_mutex};
+      return pending;
+    }
+
+    /** @brief Remove a handoff on completion or timeout, without clearing a replacement. */
+    void session_clear(uint32_t id) {
+      std::lock_guard lock {pending_mutex};
+      if (pending && pending->id == id) {
+        pending->deployment_lease.reset();
+        pending.reset();
       }
+    }
+
+    /** @brief Remove an affected handoff and transfer its lease to the cleanup caller. */
+    std::optional<cancelled_launch_t> cancel_pending(std::optional<std::string_view> cert) {
+      std::lock_guard lock {pending_mutex};
+      if (!pending || (cert && pending->client_cert != *cert)) {
+        return std::nullopt;
+      }
+      cancelled_launch_t cancelled {std::move(pending->deployment_lease), pending->prepared_display};
+      pending.reset();
+      return cancelled;
     }
 
     /**
@@ -639,8 +682,6 @@ namespace rtsp_stream {
       auto lg = _session_slots.lock();
       return (int) _session_slots->size();
     }
-
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
 
     /**
      * @brief Clear launch sessions.
@@ -685,22 +726,38 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Removes the provided session from the set of sessions.
-     * @param session The session to remove.
+     * @brief Start and register a stream while serialized with client revocation.
+     * @param config Negotiated streaming configuration.
+     * @param launch Launch bound to the paired TLS client.
+     * @param address RTSP remote address.
+     * @param start_workers Starts the registered session workers.
+     * @return RTSP status for the stream start.
      */
-    void remove(const std::shared_ptr<stream::session_t> &session) {
+    int start_authorized_stream(stream::config_t &config, launch_session_t &launch, const std::string &address,
+        int (*start_workers)(stream::session_t &, const std::string &) = stream::session::start) {
       auto lg = _session_slots.lock();
-      _session_slots->erase(session);
-    }
-
-    /**
-     * @brief Inserts the provided session into the set of sessions.
-     * @param session The session to insert.
-     */
-    void insert(const std::shared_ptr<stream::session_t> &session) {
-      auto lg = _session_slots.lock();
+      std::shared_ptr<stream::session_t> session;
+      {
+        std::lock_guard pending_lock {pending_mutex};
+        if (pending.get() != &launch || pending_started || !nvhttp::stream_client_enabled(launch.client_cert, launch.client_generation)) {
+          return 403;
+        }
+        // Copy the lease before releasing the slot lock. Stream startup can
+        // acquire control-worker locks whose callbacks clear the handoff.
+        session = stream::session::alloc(config, launch);
+        pending_started = true;
+      }
       _session_slots->emplace(session);
+      if (start_workers(*session, address)) {
+        _session_slots->erase(session);
+        std::lock_guard pending_lock {pending_mutex};
+        if (pending.get() == &launch) {
+          pending_started = false;
+        }
+        return 500;
+      }
       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
+      return 200;
     }
 
     /**
@@ -733,6 +790,9 @@ namespace rtsp_stream {
     boost::asio::io_context io_context;
     tcp::acceptor acceptor {io_context};
     boost::asio::steady_timer raised_timer {io_context};
+    std::mutex pending_mutex;  ///< Protects the handoff slot and its deployment lease.
+    std::shared_ptr<launch_session_t> pending;  ///< The currently published handoff.
+    bool pending_started = false;  ///< Whether ANNOUNCE has consumed the pending stream allocation.
 
     std::shared_ptr<socket_t> next_socket;
   };
@@ -746,6 +806,14 @@ namespace rtsp_stream {
     server.session_raise(std::move(launch_session));
   }
 
+  bool has_pending_launch() {
+    return static_cast<bool>(server.pending_launch());
+  }
+
+  std::optional<cancelled_launch_t> cancel_pending_launch(std::optional<std::string_view> cert) {
+    return server.cancel_pending(cert);
+  }
+
   void launch_session_clear(uint32_t launch_session_id) {
     server.session_clear(launch_session_id);
   }
@@ -756,6 +824,19 @@ namespace rtsp_stream {
 
     return server.session_count();
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace test_support {
+    std::shared_ptr<launch_session_t> pending_launch() {
+      return server.pending_launch();
+    }
+
+    int activate(launch_session_t &launch) {
+      stream::config_t config {};
+      return server.start_authorized_stream(config, launch, {}, stream::session::start_fixture);
+    }
+  }
+#endif
 
   void terminate_sessions() {
     server.clear(true);
@@ -1306,13 +1387,14 @@ namespace rtsp_stream {
       return;
     }
 
-    auto stream_session = stream::session::alloc(config, session);
-    server->insert(stream_session);
-
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    const auto status = server->start_authorized_stream(config, session, sock.remote_endpoint().address().to_string());
+    if (status == 403) {
+      respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
+    if (status == 500) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
-      server->remove(stream_session);
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }

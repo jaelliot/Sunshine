@@ -68,6 +68,10 @@ namespace stream {
      * @return Start status.
      */
     int start(session_t &session, const std::string &addr_string);
+#ifdef SUNSHINE_TESTS
+    /** @brief Start workers that only wait for shutdown, without opening devices or sockets. */
+    int start_fixture(session_t &session, const std::string &addr_string);
+#endif
     /**
      * @brief Stop a streaming session and prevent more packets from being queued.
      *

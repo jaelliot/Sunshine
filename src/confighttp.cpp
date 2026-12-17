@@ -9,6 +9,7 @@
 // standard includes
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -58,6 +59,19 @@ using namespace std::literals;
 
 namespace confighttp {
   namespace fs = std::filesystem;
+
+  const fs::path &web_dir() {
+    static const fs::path directory = [] {
+#ifdef __linux__
+      const auto *path = std::getenv("RENDERSEAT_WEB_DIR");
+      if (path && *path) {
+        return fs::path(path);
+      }
+#endif
+      return fs::path(WEB_DIR);
+    }();
+    return directory;
+  }
 
   /**
    * @brief HTTPS server type used for Sunshine's configuration UI.
@@ -517,17 +531,6 @@ namespace confighttp {
     BOOST_LOG(debug) << "METHOD :: "sv << request->method;
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
 
-    for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
-    }
-
-    BOOST_LOG(debug) << " [--] "sv;
-
-    for (auto &[name, val] : request->parse_query_string()) {
-      BOOST_LOG(debug) << name << " -- " << val;
-    }
-
-    BOOST_LOG(debug) << " [--] "sv;
   }
 
   /**
@@ -892,7 +895,7 @@ namespace confighttp {
 
     print_req(request);
 
-    const std::string content = file_handler::read_file((std::string(WEB_DIR) + html_file).c_str());
+    const std::string content = file_handler::read_file((web_dir() / html_file).string().c_str());
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "text/html; charset=utf-8");
 
@@ -913,7 +916,7 @@ namespace confighttp {
   void getFaviconImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/sunshine.ico", std::ios::binary);
+    std::ifstream in(web_dir() / "images/sunshine.ico", std::ios::binary);
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/x-icon");
     headers.emplace("X-Frame-Options", "DENY");
@@ -931,7 +934,7 @@ namespace confighttp {
   void getSunshineLogoImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/logo-sunshine-45.png", std::ios::binary);
+    std::ifstream in(web_dir() / "images/logo-sunshine-45.png", std::ios::binary);
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/png");
     headers.emplace("X-Frame-Options", "DENY");
@@ -957,7 +960,7 @@ namespace confighttp {
    */
   void getAsset(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
-    fs::path webDirPath(WEB_DIR);
+    const auto &webDirPath = web_dir();
     fs::path nodeModulesPath(webDirPath / "assets");
 
     // .relative_path is needed to shed any leading slash that might exist in the request path
@@ -1311,17 +1314,6 @@ namespace confighttp {
       bool enabled = input_tree.value("enabled", true);
       output_tree["status"] = nvhttp::set_client_enabled(uuid, enabled);
 
-      if (!enabled && output_tree["status"]) {
-        auto cert = nvhttp::get_cert_by_uuid(uuid);
-        if (!cert.empty()) {
-          rtsp_stream::terminate_sessions_by_cert(cert);
-        }
-
-        if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0) {
-          proc::proc.terminate();
-        }
-      }
-
       send_response(response, output_tree);
     } catch (nlohmann::json::exception &e) {
       BOOST_LOG(warning) << "Update Client: "sv << e.what();
@@ -1365,12 +1357,7 @@ namespace confighttp {
       nlohmann::json output_tree;
       const nlohmann::json input_tree = nlohmann::json::parse(ss);
       const std::string uuid = input_tree.value("uuid", "");
-      const bool removed = nvhttp::unpair_client(uuid);
-      output_tree["status"] = removed;
-
-      if (removed && nvhttp::get_all_clients().empty()) {
-        proc::proc.terminate();
-      }
+      output_tree["status"] = nvhttp::unpair_client(uuid);
 
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1398,11 +1385,8 @@ namespace confighttp {
 
     print_req(request);
 
-    nvhttp::erase_all_clients();
-    proc::proc.terminate();
-
     nlohmann::json output_tree;
-    output_tree["status"] = true;
+    output_tree["status"] = nvhttp::erase_all_clients();
     send_response(response, output_tree);
   }
 
@@ -1649,7 +1633,18 @@ namespace confighttp {
 
     print_req(request);
 
-    std::string content = file_handler::read_file(config::sunshine.log_file.c_str());
+    constexpr std::streamoff max_log_bytes = 256 * 1024;
+    std::ifstream log(config::sunshine.log_file, std::ios::binary | std::ios::ate);
+    const auto size = log.tellg();
+    if (size > max_log_bytes) {
+      log.seekg(size - max_log_bytes);
+      log.ignore(max_log_bytes, '\n');
+    } else {
+      log.seekg(0);
+    }
+    std::string content(max_log_bytes, '\0');
+    log.read(content.data(), max_log_bytes);
+    content.resize(log.gcount());
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "text/plain");
     headers.emplace("X-Frame-Options", "DENY");
@@ -1713,9 +1708,12 @@ namespace confighttp {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
           } else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
-            output_tree["status"] = true;
+            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) != 0 ||
+                http::reload_user_creds(config::sunshine.credentials_file) != 0) {
+              errors.emplace_back("Could not save or reload the Web UI credentials");
+            } else {
+              output_tree["status"] = true;
+            }
           }
         } else {
           errors.emplace_back("Invalid Current Credentials");
@@ -1948,8 +1946,20 @@ namespace confighttp {
 
     print_req(request);
 
-    // We may not return from this call
-    platf::restart();
+    auto lease = rtsp_stream::acquire_deployment_lease(true);
+    if (!lease || rtsp_stream::session_count() != 0) {
+      response->write(SimpleWeb::StatusCode::client_error_conflict, "RenderSeat is busy");
+      return;
+    }
+
+    send_response(response, {{"status", true}});
+    response->send([lease = std::move(*lease)](const auto &error) {
+      if (!error) {
+        // Hold the lease until the process exits and releases the descriptor.
+        static const auto restart_lease = lease;
+        platf::restart();
+      }
+    });
   }
 
   /**

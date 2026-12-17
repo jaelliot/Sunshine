@@ -4,7 +4,10 @@
  */
 #pragma once
 
+#include <functional>
+
 // lib includes
+#include <boost/property_tree/ptree_fwd.hpp>
 #include <curl/curl.h>
 
 // local includes
@@ -33,6 +36,7 @@ namespace http {
     const std::string &password,
     bool run_our_mouth = false
   );
+  bool update_state_file(const std::string &file, const std::function<void(boost::property_tree::ptree &)> &update);
 
   /**
    * @brief Reload Web UI user credentials from disk.

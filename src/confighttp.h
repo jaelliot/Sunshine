@@ -26,6 +26,12 @@
 #define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
 
 namespace confighttp {
+  /**
+   * @brief Get the web assets directory for the packaged or staged host.
+   * @return The configured web assets directory.
+   */
+  const std::filesystem::path &web_dir();
+
   constexpr auto PORT_HTTPS = 1;  ///< GameStream port offset for port https.
 
   // Type aliases for HTTPS server components

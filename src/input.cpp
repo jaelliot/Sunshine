@@ -25,6 +25,7 @@ extern "C" {
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 // lib includes
@@ -187,7 +188,9 @@ namespace input {
 #if defined(SUNSHINE_BUILD_X11_CLIPBOARD) && defined(SUNSHINE_TESTS)
   static std::optional<bool> unreal_focus_override;  ///< Test replacement for the active X11 window lookup.
 #endif
-  static std::array<std::uint8_t, 5> mouse_press {};
+  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+  static std::array<bool, BUTTON_X2 + 1> pending_mouse_releases {};
+  static std::unordered_set<key_press_id_t> pending_key_releases;
 
   static platf::input_t platf_input;
 #ifdef SUNSHINE_TESTS
@@ -196,8 +199,8 @@ namespace input {
    *
    * @return Mutable reference to the recorder, empty when no test installed one.
    */
-  std::function<void(const testing::keyboard_event_t &)> &keyboard_sink() {
-    static std::function<void(const testing::keyboard_event_t &)> sink;
+  std::function<bool(const testing::keyboard_event_t &)> &keyboard_sink() {
+    static std::function<bool(const testing::keyboard_event_t &)> sink;
     return sink;
   }
 #endif
@@ -891,6 +894,20 @@ namespace input {
    * @param input The input context pointer.
    * @param packet The mouse button packet.
    */
+  void emit_mouse_button(int button, bool release) {
+    const bool tracked = button > 0 && button < pending_mouse_releases.size();
+    if (tracked && !release && pending_mouse_releases[button]) {
+      if (!platf::button_mouse(platf_input, button, true)) {
+        return;
+      }
+      pending_mouse_releases[button] = false;
+    }
+    const bool submitted = platf::button_mouse(platf_input, button, release);
+    if (tracked && release) {
+      pending_mouse_releases[button] = !submitted;
+    }
+  }
+
   void passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet) {
     if (!config::input.mouse) {
       return;
@@ -927,7 +944,7 @@ namespace input {
           // Already released left button
           return;
         }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
+        emit_mouse_button(BUTTON_LEFT, release);
 
         mouse_press[BUTTON_LEFT] = false;
         input->mouse_left_button_timeout = nullptr;
@@ -941,15 +958,15 @@ namespace input {
       button == BUTTON_RIGHT && !release &&
       input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
     ) {
-      platf::button_mouse(platf_input, BUTTON_RIGHT, false);
-      platf::button_mouse(platf_input, BUTTON_RIGHT, true);
+      emit_mouse_button(BUTTON_RIGHT, false);
+      emit_mouse_button(BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
 
       return;
     }
 
-    platf::button_mouse(platf_input, button, release);
+    emit_mouse_button(button, release);
   }
 
   /**
@@ -1132,14 +1149,31 @@ namespace input {
    * @param release Whether the key event is a release.
    * @param flags Bit flags that modify the requested operation.
    */
-  void emit_keyboard_update(uint16_t key_code, bool release, uint8_t flags) {
+  bool submit_keyboard_update(uint16_t key_code, bool release, uint8_t flags) {
 #ifdef SUNSHINE_TESTS
     if (keyboard_sink()) {
-      keyboard_sink()(testing::keyboard_event_t {key_code, release, flags});
-      return;
+      return keyboard_sink()(testing::keyboard_event_t {key_code, release, flags});
     }
 #endif
-    platf::keyboard_update(platf_input, key_code, release, flags);
+    return platf::keyboard_update(platf_input, key_code, release, flags);
+  }
+
+  void emit_keyboard_update(uint16_t key_code, bool release, uint8_t flags) {
+    const auto id = make_kpid(key_code, flags);
+    if (!release && pending_key_releases.contains(id)) {
+      if (!submit_keyboard_update(key_code, true, flags)) {
+        return;
+      }
+      pending_key_releases.erase(id);
+    }
+    const bool submitted = submit_keyboard_update(key_code, release, flags);
+    if (release) {
+      if (submitted) {
+        pending_key_releases.erase(id);
+      } else {
+        pending_key_releases.insert(id);
+      }
+    }
   }
 
 #ifdef SUNSHINE_BUILD_X11_CLIPBOARD
@@ -2342,8 +2376,8 @@ namespace input {
    */
   void reset_mouse_buttons() {
     for (int button = 0; button < mouse_press.size(); ++button) {
-      if (mouse_press[button]) {
-        platf::button_mouse(platf_input, button, true);
+      if (mouse_press[button] || pending_mouse_releases[button]) {
+        emit_mouse_button(button, true);
         mouse_press[button] = false;
       }
     }
@@ -2354,6 +2388,9 @@ namespace input {
    */
   void reset_keyboard_keys() {
     cancel_native_paste();
+    std::erase_if(pending_key_releases, [](key_press_id_t id) {
+      return submit_keyboard_update(static_cast<std::uint16_t>(id >> 8), true, flags_from_kpid(id));
+    });
     for (auto &[key, held_key] : key_press) {
       if (held_key) {
         const auto host_key = *held_key;
@@ -2566,7 +2603,7 @@ namespace input {
       return input->gamepads[client_index].id;
     }
 
-    void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink) {
+    void set_keyboard_sink(std::function<bool(const keyboard_event_t &)> sink) {
       keyboard_sink() = std::move(sink);
     }
 
@@ -2600,6 +2637,7 @@ namespace input {
       task_pool.cancel(key_press_repeat_id);
       key_press_repeat_id = nullptr;
       key_press.clear();
+      pending_key_releases.clear();
     }
 
     void release_held_keys() {

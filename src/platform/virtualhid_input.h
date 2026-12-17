@@ -254,7 +254,7 @@ namespace platf::virtualhid {
    * @param button Moonlight mouse button.
    * @param release Whether the button was released.
    */
-  void button_mouse(input_context_t &context, int button, bool release);
+  bool button_mouse(input_context_t &context, int button, bool release);
 
   /**
    * @brief Submit vertical scroll input.
@@ -280,7 +280,7 @@ namespace platf::virtualhid {
    * @param release Whether the key was released.
    * @param flags Bit flags that modify the requested operation.
    */
-  void keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags);
+  bool keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags);
 
   /**
    * @brief Submit UTF-8 text input.

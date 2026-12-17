@@ -5,7 +5,11 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <cerrno>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <system_error>
 #include <utility>
 
 // lib includes
@@ -17,6 +21,14 @@
 #include <curl/curl.h>
 #include <Simple-Web-Server/server_http.hpp>
 #include <Simple-Web-Server/server_https.hpp>
+
+#ifdef _WIN32
+  #include <windows.h>
+#else
+  #include <fcntl.h>
+  #include <sys/file.h>
+  #include <unistd.h>
+#endif
 
 // local includes
 #include "config.h"
@@ -74,35 +86,93 @@ namespace http {
     return 0;
   }
 
-  /**
-   * @brief Save user creds.
-   *
-   * @param file Credentials file path.
-   * @param username Username to save.
-   * @param password Password to save.
-   * @param run_our_mouth Whether to log user-facing status messages.
-   * @return 0 on success, non-zero on failure.
-   */
-  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
-    pt::ptree outputTree;
-
-    if (fs::exists(file)) {
-      try {
-        pt::read_json(file, outputTree);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
-        return -1;
-      }
-    }
-
-    auto salt = crypto::rand_alphabet(16);
-    outputTree.put("username", username);
-    outputTree.put("salt", salt);
-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+  // Pairing and Web UI credentials can share this file, including CLI updates.
+  bool update_state_file(const std::string &file, const std::function<void(pt::ptree &)> &update) {
+    static std::mutex mutex;
+    const std::lock_guard process_lock {mutex};
     try {
-      pt::write_json(file, outputTree);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
+      const auto path = fs::weakly_canonical(file);
+      auto lock_path = path;
+      lock_path += ".lock";
+#ifdef _WIN32
+      const auto lock = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (lock == INVALID_HANDLE_VALUE) {
+        throw std::system_error(GetLastError(), std::system_category(), "open HTTP state lock");
+      }
+      auto close_lock = util::fail_guard([&]() { CloseHandle(lock); });
+      OVERLAPPED range {};
+      if (!LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &range)) {
+        throw std::system_error(GetLastError(), std::system_category(), "lock HTTP state");
+      }
+#else
+      const int lock = open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+      if (lock < 0) {
+        throw std::system_error(errno, std::generic_category(), "open HTTP state lock");
+      }
+      auto close_lock = util::fail_guard([&]() { close(lock); });
+      if (flock(lock, LOCK_EX) != 0) {
+        throw std::system_error(errno, std::generic_category(), "lock HTTP state");
+      }
+#endif
+
+      pt::ptree state;
+      if (fs::exists(path)) {
+        pt::read_json(path.string(), state);
+      }
+      update(state);
+
+      const auto temporary = path.parent_path() / (".renderseat-state-"s + uuid_util::uuid_t::generate().string());
+      auto cleanup = util::fail_guard([&]() {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+      });
+      std::ofstream stream;
+      stream.exceptions(std::ios::failbit | std::ios::badbit);
+      stream.open(temporary);
+#ifndef _WIN32
+      fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write);
+#endif
+      pt::write_json(stream, state);
+      stream.close();
+#ifdef _WIN32
+      if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        throw std::system_error(GetLastError(), std::system_category(), "replace HTTP state");
+      }
+#else
+      const int written = open(temporary.c_str(), O_RDONLY | O_CLOEXEC);
+      if (written < 0) {
+        throw std::system_error(errno, std::generic_category(), "open new HTTP state");
+      }
+      auto close_written = util::fail_guard([&]() { close(written); });
+      if (fsync(written) != 0) {
+        throw std::system_error(errno, std::generic_category(), "sync new HTTP state");
+      }
+      fs::rename(temporary, path);
+      const int directory = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (directory >= 0) {
+        auto close_directory = util::fail_guard([&]() { close(directory); });
+        if (fsync(directory) != 0) {
+          BOOST_LOG(warning) << "The HTTP state was replaced, but the containing directory could not be synced";
+        }
+      } else {
+        BOOST_LOG(warning) << "The HTTP state was replaced, but the containing directory could not be opened for sync";
+      }
+#endif
+      return true;
+    } catch (const std::exception &e) {
+      BOOST_LOG(error) << "Couldn't update HTTP state file: "sv << e.what();
+      return false;
+    }
+  }
+
+  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool /*run_our_mouth*/) {
+    if (!update_state_file(file, [&](pt::ptree &state) {
+          const auto salt = crypto::rand_alphabet(16);
+          state.put("username", username);
+          state.put("salt", salt);
+          state.put("password", util::hex(crypto::hash(password + salt)).to_string());
+        })) {
       return -1;
     }
 

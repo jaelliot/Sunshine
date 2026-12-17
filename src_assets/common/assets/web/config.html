@@ -19,7 +19,9 @@
         <span class="input-group-text">
           <search :size="18" class="icon"></search>
         </span>
+        <label for="config-search" class="visually-hidden">{{ $t('config.search_options') }}</label>
         <input
+          id="config-search"
           type="text"
           class="form-control"
           v-model="searchQuery"
@@ -33,10 +35,10 @@
           {{ option.tab }} - {{ option.label }}
         </option>
       </datalist>
-      <span v-if="searchQuery && searchResults.length === 0" class="text-muted small flex-shrink-0">
+      <span v-if="searchQuery && searchResults.length === 0" role="status" class="text-muted small flex-shrink-0">
         No results found for "{{ searchQuery }}"
       </span>
-      <span v-else-if="searchQuery" class="text-muted small flex-shrink-0">
+      <span v-else-if="searchQuery" role="status" class="text-muted small flex-shrink-0">
         Found {{ searchResults.length }} result(s)
       </span>
     </div>
@@ -86,6 +88,9 @@
           </div>
           <div class="alert alert-success mb-4" v-if="restarted">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.restart_note') }}
+          </div>
+          <div class="alert alert-warning mb-4" v-if="restartError" role="alert">
+            {{ $t(restartError) }}
           </div>
 
       <!-- General Tab -->
@@ -202,6 +207,7 @@
         platform: "",
         saved: false,
         restarted: false,
+        restartError: '',
         config: null,
         currentTab: "general",
         searchQuery: "",
@@ -533,24 +539,23 @@
           }
         });
       },
-      apply() {
+      async apply() {
         this.saved = this.restarted = false;
-        let saved = this.save();
-
-        saved.then((result) => {
-          if (result === true) {
-            this.restarted = true;
-            setTimeout(() => {
-              this.saved = this.restarted = false;
-            }, 5000);
-            apiFetch("./api/restart", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json"
-              }
-            });
+        this.restartError = '';
+        try {
+          if (!await this.save()) {
+            this.restartError = 'config.save_failed';
+            return;
           }
-        });
+          const response = await apiFetch("./api/restart", {method: "POST"});
+          if (response.ok) {
+            this.restarted = true;
+          } else {
+            this.restartError = response.status === 409 ? 'config.restart_busy' : 'config.restart_failed';
+          }
+        } catch {
+          this.restartError = 'config.restart_failed';
+        }
       },
       handleSearch() {
         // Clear all highlighting

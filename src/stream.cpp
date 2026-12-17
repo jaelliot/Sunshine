@@ -551,6 +551,7 @@ namespace stream {
     } control;  ///< Runtime state for the encrypted GameStream control channel.
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
+    std::shared_ptr<std::FILE> deployment_lease;  ///< Keeps automatic host restarts out of an active stream.
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
@@ -2234,10 +2235,12 @@ namespace stream {
       session.controlEnd.view();
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
-      input::reset(session.input);
+      if (session.input) {
+        input::reset(session.input);
+      }
 
-      // If this is the last session, invoke the platform callbacks
-      if (--running_sessions == 0) {
+      // If this is the last session, invoke the platform callbacks for real workers.
+      if (--running_sessions == 0 && session.input) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
@@ -2304,6 +2307,19 @@ namespace stream {
       return 0;
     }
 
+#ifdef SUNSHINE_TESTS
+    int start_fixture(session_t &session, const std::string &) {
+      session.audioThread = std::jthread {[&]() { session.shutdown_event->view(); }};
+      session.videoThread = std::jthread {[&]() {
+        session.shutdown_event->view();
+        session.controlEnd.raise(true);
+      }};
+      session.state.store(state_e::RUNNING, std::memory_order_relaxed);
+      ++running_sessions;
+      return 0;
+    }
+#endif
+
     /**
      * @brief Allocate and initialize platform input state for a stream.
      */
@@ -2314,6 +2330,7 @@ namespace stream {
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
+      session->deployment_lease = launch_session.deployment_lease;
       session->client_cert = launch_session.client_cert;
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
 
