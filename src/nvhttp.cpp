@@ -386,20 +386,28 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Capture the current authorization grant for a peer certificate.
+   * @param certificate Certificate presented by the peer, if available.
+   * @return The enabled pairing and its generation, or an empty grant.
+   */
+  std::optional<named_cert_t> client_grant(const X509 *certificate) {
+    if (!certificate) {
+      return std::nullopt;
+    }
+    std::lock_guard lock {client_auth_mutex()};
+    if (const auto *client = find_enabled_client(certificate)) {
+      return *client;
+    }
+    return std::nullopt;
+  }
+
+  /**
    * @brief Resolve the enabled pairing attached to the request's TLS connection.
    * @param request HTTPS request for the stream.
    * @return The pairing record, if it is still enabled.
    */
   std::optional<named_cert_t> request_client(const req_https_t &request) {
-    const auto peer = https_server_t::peer_certificate(*request);
-    if (!peer) {
-      return std::nullopt;
-    }
-    std::lock_guard lock {client_auth_mutex()};
-    if (const auto *client = find_enabled_client(peer.get())) {
-      return *client;
-    }
-    return std::nullopt;
+    return client_grant(https_server_t::peer_certificate(*request).get());
   }
 
   /**
@@ -1666,27 +1674,16 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Check whether cel.
-   *
-   * @param response HTTP response object to populate.
-   * @param request HTTP request data from the client.
+   * @brief Cancel streaming after validating the request's grant against revocation.
+   * @param client Authorization grant captured from the request's TLS certificate.
+   * @return Whether the grant remained authorized through the start of teardown.
    */
-  void cancel(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
-
-    pt::ptree tree;
-    auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-    });
-
-    tree.put("root.cancel", 1);
-    tree.put("root.<xmlattr>.status_code", 200);
-
+  bool cancel_authorized_session(const std::optional<named_cert_t> &client) {
     std::lock_guard lock {launch_lifecycle_mutex};
+    if (!client || !stream_client_enabled(client->cert, client->generation)) {
+      return false;
+    }
+
     const auto pending = rtsp_stream::cancel_pending_launch();
     rtsp_stream::terminate_sessions();
     launched_app_owner.clear();
@@ -1698,6 +1695,29 @@ namespace nvhttp {
 
     // The config needs to be reverted regardless of whether "proc::proc.terminate()" was called or not.
     display_device::revert_configuration();
+    return true;
+  }
+
+  /**
+   * @brief Cancel the running GameStream session for an authorized request.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void cancel(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    const auto cancelled = cancel_authorized_session(request_client(request));
+    tree.put("root.cancel", cancelled ? 1 : 0);
+    tree.put("root.<xmlattr>.status_code", cancelled ? 200 : 401);
+    if (!cancelled) {
+      tree.put("root.<xmlattr>.status_message", "The client is not authorized.");
+    }
+
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(data.str());
+    response->close_connection_after_response = true;
   }
 
   /**
@@ -1970,6 +1990,14 @@ namespace nvhttp {
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
     ) {
       pair<SimpleWeb::HTTP>(std::move(response), std::move(request));
+    }
+
+    bool cancel_client(std::string_view cert, const std::function<void()> &before_commit) {
+      const auto grant = cert.empty() ? std::nullopt : client_grant(crypto::x509(cert).get());
+      if (before_commit) {
+        before_commit();
+      }
+      return cancel_authorized_session(grant);
     }
 
     int prepare_client_launch(std::string_view cert, std::shared_ptr<std::FILE> lease,

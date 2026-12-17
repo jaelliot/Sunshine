@@ -153,6 +153,50 @@ protected:
     EXPECT_EQ(proc::proc.running(), resume ? fixture_app_id : 0);
   }
 
+  void verify_cancel_rejected_after_revocation(bool unpair) {
+    const auto caller = test_utils::certificates::generate_ca_credentials();
+    const auto streamer = test_utils::certificates::generate_ca_credentials();
+    const auto caller_uuid = nvhttp::test_support::add_client("cancel caller", caller.x509, true);
+    ASSERT_FALSE(caller_uuid.empty());
+    ASSERT_FALSE(nvhttp::test_support::add_client("streamer", streamer.x509, true).empty());
+    ASSERT_TRUE(nvhttp::test_support::authorize_client_certificate(caller.x509));
+    add_desktop_fixture();
+
+    auto active_lease = make_lease();
+    auto pending_lease = make_lease();
+    ASSERT_TRUE(active_lease);
+    ASSERT_TRUE(pending_lease);
+    const std::weak_ptr<std::FILE> active_observer = active_lease;
+    const std::weak_ptr<std::FILE> pending_observer = pending_lease;
+    ASSERT_EQ(nvhttp::test_support::prepare_client_launch(streamer.x509, std::move(active_lease),
+      [] { return true; }, [] {}, [] { return 0; }, fixture_app_id), 200);
+    const auto active = rtsp_stream::test_support::pending_launch();
+    ASSERT_TRUE(active);
+    ASSERT_EQ(rtsp_stream::test_support::activate(*active), 200);
+    rtsp_stream::launch_session_clear(active->id);
+
+    ASSERT_EQ(nvhttp::test_support::prepare_client_launch(streamer.x509, std::move(pending_lease),
+      [] { return true; }, [] {}, [] { return 0; }), 200);
+    const auto pending = rtsp_stream::test_support::pending_launch();
+    ASSERT_TRUE(pending);
+
+    ASSERT_TRUE(unpair ? nvhttp::unpair_client(caller_uuid) : nvhttp::set_client_enabled(caller_uuid, false));
+    EXPECT_FALSE(nvhttp::test_support::cancel_client(caller.x509));
+    EXPECT_FALSE(nvhttp::test_support::cancel_client({}));
+    EXPECT_EQ(rtsp_stream::session_count(), 1);
+    EXPECT_EQ(rtsp_stream::test_support::pending_launch(), pending);
+    EXPECT_EQ(proc::proc.running(), fixture_app_id);
+    EXPECT_FALSE(active_observer.expired());
+    EXPECT_FALSE(pending_observer.expired());
+
+    ASSERT_TRUE(nvhttp::test_support::cancel_client(streamer.x509));
+    EXPECT_EQ(rtsp_stream::session_count(), 0);
+    EXPECT_FALSE(rtsp_stream::has_pending_launch());
+    EXPECT_EQ(proc::proc.running(), 0);
+    EXPECT_TRUE(active_observer.expired());
+    EXPECT_TRUE(pending_observer.expired());
+  }
+
 private:
   bool added_app = false;
   fs::path state_file;  ///< Task-specific persisted state fixture.
@@ -456,4 +500,38 @@ TEST_F(ClientAuthorizationTest, BulkUnpairStopsActiveAndPendingSessionsAfterSucc
   EXPECT_EQ(proc::proc.running(), 0);
   nvhttp::test_support::reload_client_state();
   EXPECT_TRUE(nvhttp::get_all_clients().empty());
+}
+
+TEST_F(ClientAuthorizationTest, DisabledTlsIdentityCannotCancelAnotherClientsWork) {
+  verify_cancel_rejected_after_revocation(false);
+}
+
+TEST_F(ClientAuthorizationTest, UnpairedTlsIdentityCannotCancelAnotherClientsWork) {
+  verify_cancel_rejected_after_revocation(true);
+}
+
+TEST_F(ClientAuthorizationTest, ReenableRequiresFreshCancelGrant) {
+  const auto caller = test_utils::certificates::generate_ca_credentials();
+  const auto streamer = test_utils::certificates::generate_ca_credentials();
+  const auto caller_uuid = nvhttp::test_support::add_client("cancel caller", caller.x509, true);
+  ASSERT_FALSE(caller_uuid.empty());
+  ASSERT_FALSE(nvhttp::test_support::add_client("streamer", streamer.x509, true).empty());
+  ASSERT_EQ(nvhttp::test_support::prepare_client_launch(streamer.x509, make_lease(),
+    [] { return true; }, [] {}, [] { return 0; }), 200);
+
+  // Revoke and re-enable after this request captures its grant, before it commits.
+  EXPECT_FALSE(nvhttp::test_support::cancel_client(caller.x509, [&] {
+    EXPECT_TRUE(nvhttp::set_client_enabled(caller_uuid, false));
+    EXPECT_TRUE(nvhttp::set_client_enabled(caller_uuid, true));
+  }));
+  EXPECT_TRUE(rtsp_stream::has_pending_launch());
+
+  make_state_unwritable();
+  const auto cancelled = nvhttp::test_support::cancel_client(caller.x509, [&] {
+    EXPECT_FALSE(nvhttp::set_client_enabled(caller_uuid, false));
+    EXPECT_FALSE(nvhttp::unpair_client(caller_uuid));
+  });
+  restore_state_path();
+  EXPECT_TRUE(cancelled);
+  EXPECT_FALSE(rtsp_stream::has_pending_launch());
 }

@@ -389,6 +389,14 @@ namespace nvhttp {
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
     );
 
+    /**
+     * @brief Dispatch cancellation through the production grant lookup and teardown.
+     * @param cert PEM certificate from the fixture's TLS peer, or empty for no identity.
+     * @param before_commit Optional hook after grant capture and before acquiring the lifecycle mutex.
+     * @return Whether cancellation was authorized.
+     */
+    bool cancel_client(std::string_view cert, const std::function<void()> &before_commit = {});
+
     /** @brief Run the real launch transaction with deterministic preparation and startup substitutes. */
     int prepare_client_launch(std::string_view cert, std::shared_ptr<std::FILE> lease,
       const std::function<bool()> &prepare, const std::function<void()> &rollback,
