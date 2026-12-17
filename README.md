@@ -42,13 +42,13 @@ reuse the host’s settings and pairings.
 
 Initialize the pinned recursive submodules and use the dependencies in
 [`scripts/linux_build.sh`](scripts/linux_build.sh), GCC 14, CMake 4.3,
-CUDA 13.1, and Node 26. Use the Linux amd64 FFmpeg archive from the
-[release matching the build-deps submodule](https://github.com/LizardByte/build-deps/releases/tag/v2026.910.121303).
-Verify `Linux-x86_64-ffmpeg.tar.gz` against SHA-256
-`496d2bbb674d01e6033e31b9dfc15cbc9dc1494e882a4505f6ab1e03f75b385c`
-before extracting it to a separate directory. Pass the absolute path of its
-`ffmpeg` directory as `FFMPEG_PREPARED_BINARIES`. This prevents a missing Git
-tag in a container or shallow clone from selecting a different release.
+CUDA 13.1, and Node 26. CMake automatically uses the
+[FFmpeg release pinned to the build-deps gitlink](https://github.com/LizardByte/build-deps/releases/tag/v2026.910.121303),
+including in shallow clones. For an offline build, cache `Linux-x86_64-ffmpeg.tar.gz`
+under `_deps/ffmpeg-v2026.910.121303/` in the build directory. CMake checks its
+SHA-256 (`496d2bbb674d01e6033e31b9dfc15cbc9dc1494e882a4505f6ab1e03f75b385c`)
+and recreates the extracted libraries. For a custom build, pass the absolute
+path of a separately verified `ffmpeg` directory as `FFMPEG_PREPARED_BINARIES`.
 
 ```sh
 CC=gcc-14 CXX=g++-14 cmake -S . -B cmake-build-ubuntu24 -G Ninja \
@@ -56,8 +56,7 @@ CC=gcc-14 CXX=g++-14 cmake -S . -B cmake-build-ubuntu24 -G Ninja \
   -DBUILD_WERROR=ON -DCMAKE_CUDA_HOST_COMPILER=gcc-14 \
   -DSUNSHINE_ENABLE_X11=ON -DSUNSHINE_ENABLE_CUDA=ON \
   -DSUNSHINE_ENABLE_DRM=ON -DSUNSHINE_ENABLE_WAYLAND=ON \
-  -DSUNSHINE_ENABLE_KWIN=ON -DSUNSHINE_ENABLE_PORTAL=ON \
-  -DFFMPEG_PREPARED_BINARIES="$ffmpeg_dir"
+  -DSUNSHINE_ENABLE_KWIN=ON -DSUNSHINE_ENABLE_PORTAL=ON
 cmake --build cmake-build-ubuntu24 --target sunshine test_sunshine
 (cd cmake-build-ubuntu24 && ./tests/test_sunshine)
 ```
